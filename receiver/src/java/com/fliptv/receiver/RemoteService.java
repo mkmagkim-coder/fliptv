@@ -1,0 +1,597 @@
+package com.fliptv.receiver;
+
+import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.GestureDescription;
+import android.content.ActivityNotFoundException;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
+import android.media.AudioManager;
+import android.net.Uri;
+import android.net.wifi.WifiManager;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.PowerManager;
+import android.util.DisplayMetrics;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.WindowManager;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.widget.Toast;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
+/** Receives text commands over the LAN and performs them with accessibility powers. */
+public class RemoteService extends AccessibilityService {
+    public static final int TCP_PORT = 8765;
+    public static final int UDP_PORT = 8766;
+    static volatile RemoteService instance;
+    static volatile String lastClient = "";
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private WindowManager wm;
+    private Cursor cursor;
+    private WindowManager.LayoutParams cursorLp;
+    private View keepOn;
+    private PowerManager.WakeLock screenLock;
+    private WifiManager.MulticastLock mcLock;
+    private ServerSocket server;
+    private DatagramSocket udp;
+    private volatile boolean running;
+    private float cx = -1, cy = -1;
+    private final Runnable hideCursor = new Runnable() { public void run() { if (cursor != null) cursor.setVisibility(View.GONE); } };
+
+    @Override protected void onServiceConnected() {
+        instance = this;
+        wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+        running = true;
+        try {
+            WifiManager wifi = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            mcLock = wifi.createMulticastLock("fliptv");
+            mcLock.setReferenceCounted(false);
+            mcLock.acquire();
+        } catch (Exception ignored) {}
+        addCursor();
+        applyKeepScreenOn();
+        new Thread(new Runnable() { public void run() { tcpLoop(); } }, "fliptv-tcp").start();
+        new Thread(new Runnable() { public void run() { udpLoop(); } }, "fliptv-udp").start();
+        toast("플립TV 수신기 켜짐");
+    }
+
+    @Override public void onAccessibilityEvent(AccessibilityEvent event) {}
+    @Override public void onInterrupt() {}
+
+    @Override public void onDestroy() {
+        running = false;
+        instance = null;
+        try { if (server != null) server.close(); } catch (Exception ignored) {}
+        try { if (udp != null) udp.close(); } catch (Exception ignored) {}
+        try { if (mcLock != null) mcLock.release(); } catch (Exception ignored) {}
+        try { if (screenLock != null && screenLock.isHeld()) screenLock.release(); } catch (Exception ignored) {}
+        try { if (cursor != null) wm.removeView(cursor); } catch (Exception ignored) {}
+        try { if (keepOn != null) wm.removeView(keepOn); } catch (Exception ignored) {}
+        super.onDestroy();
+    }
+
+    // ---------------------------------------------------------------- settings
+    static SharedPreferences prefs(Context c) { return c.getSharedPreferences("fliptv", MODE_PRIVATE); }
+
+    void applyKeepScreenOn() {
+        final boolean on = prefs(this).getBoolean("keepOn", true);
+        main.post(new Runnable() { public void run() {
+            try {
+                if (on && keepOn == null) {
+                    keepOn = new View(RemoteService.this);
+                    WindowManager.LayoutParams lp = new WindowManager.LayoutParams(1, 1,
+                            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                                    | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+                            PixelFormat.TRANSLUCENT);
+                    lp.gravity = Gravity.TOP | Gravity.LEFT;
+                    wm.addView(keepOn, lp);
+                } else if (!on && keepOn != null) {
+                    wm.removeView(keepOn); keepOn = null;
+                }
+            } catch (Exception ignored) {}
+        }});
+        try {
+            PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+            if (on) {
+                if (screenLock == null) {
+                    screenLock = pm.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK | PowerManager.ACQUIRE_CAUSES_WAKEUP, "fliptv:screen");
+                    screenLock.setReferenceCounted(false);
+                }
+                if (!screenLock.isHeld()) screenLock.acquire();
+            } else if (screenLock != null && screenLock.isHeld()) {
+                screenLock.release();
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void wakeIfOff() {
+        try {
+            PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+            if (!pm.isInteractive()) {
+                PowerManager.WakeLock w = pm.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK | PowerManager.ACQUIRE_CAUSES_WAKEUP, "fliptv:wake");
+                w.acquire(3000);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    // ---------------------------------------------------------------- network
+    private void tcpLoop() {
+        while (running) {
+            try {
+                server = new ServerSocket();
+                server.setReuseAddress(true);
+                server.bind(new InetSocketAddress(TCP_PORT));
+                while (running) {
+                    final Socket s = server.accept();
+                    new Thread(new Runnable() { public void run() { serve(s); } }, "fliptv-client").start();
+                }
+            } catch (Exception e) {
+                try { if (server != null) server.close(); } catch (Exception ignored) {}
+                if (running) sleep(1000);
+            }
+        }
+    }
+
+    private void udpLoop() {
+        while (running) {
+            try {
+                udp = new DatagramSocket(null);
+                udp.setReuseAddress(true);
+                udp.setBroadcast(true);
+                udp.bind(new InetSocketAddress(UDP_PORT));
+                byte[] buf = new byte[256];
+                while (running) {
+                    DatagramPacket p = new DatagramPacket(buf, buf.length);
+                    udp.receive(p);
+                    String msg = new String(p.getData(), 0, p.getLength(), "UTF-8").trim();
+                    if (msg.startsWith("FLIPTV?")) {
+                        byte[] out = ("FLIPTV " + TCP_PORT + " " + deviceName()).getBytes("UTF-8");
+                        udp.send(new DatagramPacket(out, out.length, p.getAddress(), p.getPort()));
+                    }
+                }
+            } catch (Exception e) {
+                try { if (udp != null) udp.close(); } catch (Exception ignored) {}
+                if (running) sleep(1000);
+            }
+        }
+    }
+
+    static String deviceName() { return Build.MANUFACTURER + " " + Build.MODEL; }
+
+    private void serve(Socket s) {
+        try {
+            s.setTcpNoDelay(true);
+            lastClient = s.getInetAddress().getHostAddress();
+            BufferedReader in = new BufferedReader(new InputStreamReader(s.getInputStream(), "UTF-8"));
+            OutputStream out = s.getOutputStream();
+            String line;
+            while ((line = in.readLine()) != null) {
+                String reply;
+                try { reply = handle(line); } catch (Exception e) { reply = "err " + e.getClass().getSimpleName() + ": " + e.getMessage(); }
+                out.write((reply + "\n").getBytes("UTF-8"));
+                out.flush();
+            }
+        } catch (Exception ignored) {
+        } finally { try { s.close(); } catch (Exception ignored) {} }
+    }
+
+    // ---------------------------------------------------------------- commands
+    /** One line in, one reply out ("ok", "err ...", or a multi-line block ending in "end"). */
+    String handle(String line) throws Exception {
+        line = line.trim();
+        if (line.isEmpty()) return "ok";
+        int sp = line.indexOf(' ');
+        String cmd = (sp < 0 ? line : line.substring(0, sp)).toLowerCase(Locale.ROOT);
+        String arg = sp < 0 ? "" : line.substring(sp + 1).trim();
+        if (!cmd.equals("ping") && !cmd.equals("mouse")) wakeIfOff();
+        switch (cmd) {
+            case "ping": return "pong " + deviceName();
+            case "key": return key(arg);
+            case "mouse": { String[] a = arg.split(" "); moveCursor(Float.parseFloat(a[0]), Float.parseFloat(a[1])); return "ok"; }
+            case "click": return tapAt(cursorX(), cursorY(), 60);
+            case "longclick": return tapAt(cursorX(), cursorY(), 800);
+            case "tap": { String[] a = arg.split(" "); DisplayMetrics m = metrics();
+                return tapAt(Float.parseFloat(a[0]) / 1000f * m.widthPixels, Float.parseFloat(a[1]) / 1000f * m.heightPixels, 60); }
+            case "scroll": { String[] a = arg.split(" "); return scroll(Float.parseFloat(a[0]), Float.parseFloat(a[1])); }
+            case "swipe": return swipeDir(arg);
+            case "text": return setText(arg, false);
+            case "append": return setText(arg, true);
+            case "backspace": return backspace();
+            case "enter": return enter();
+            case "vol": return volume(arg);
+            case "media": return media(arg);
+            case "launch": return launch(arg);
+            case "youtube": return youtube(arg);
+            case "url": return openUrl(arg);
+            case "apps": return apps();
+            case "screen": return screen();
+            case "clicktext": return clickText(arg);
+            case "cursor": onMain(new Runnable() { public void run() { centerCursor(); } }); return "ok";
+            case "wake": return "ok";
+            default: return "err unknown command";
+        }
+    }
+
+    private String key(String k) {
+        int a;
+        switch (k) {
+            case "up": a = 16; break;            // GLOBAL_ACTION_DPAD_UP (API 33)
+            case "down": a = 17; break;
+            case "left": a = 18; break;
+            case "right": a = 19; break;
+            case "ok": case "center": a = 20; break;
+            case "back": a = GLOBAL_ACTION_BACK; break;
+            case "home": a = GLOBAL_ACTION_HOME; break;
+            case "recents": a = GLOBAL_ACTION_RECENTS; break;
+            case "notifications": a = GLOBAL_ACTION_NOTIFICATIONS; break;
+            case "quick": a = GLOBAL_ACTION_QUICK_SETTINGS; break;
+            case "power": a = GLOBAL_ACTION_POWER_DIALOG; break;
+            case "lock": a = 8; break;           // GLOBAL_ACTION_LOCK_SCREEN
+            default: return "err unknown key";
+        }
+        if (a >= 16 && a <= 20 && Build.VERSION.SDK_INT < 33) return dpadFallback(k);
+        return performGlobalAction(a) ? "ok" : "err action refused";
+    }
+
+    /** Android 12 and older: no injected D-pad, so move accessibility focus instead. */
+    private String dpadFallback(String k) {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) return "err no window";
+        AccessibilityNodeInfo f = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+        if (f == null) f = root.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY);
+        if (k.equals("ok") || k.equals("center")) {
+            if (f == null) return "err nothing focused";
+            return clickNode(f) ? "ok" : "err";
+        }
+        int dir = k.equals("up") ? View.FOCUS_UP : k.equals("down") ? View.FOCUS_DOWN : k.equals("left") ? View.FOCUS_LEFT : View.FOCUS_RIGHT;
+        AccessibilityNodeInfo n = f != null ? f.focusSearch(dir) : null;
+        if (n == null) return "err";
+        n.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+        return "ok";
+    }
+
+    // ----- cursor / gestures
+    DisplayMetrics metrics() { DisplayMetrics m = new DisplayMetrics(); wm.getDefaultDisplay().getRealMetrics(m); return m; }
+    float cursorX() { if (cx < 0) centerCursorPos(); return cx; }
+    float cursorY() { if (cy < 0) centerCursorPos(); return cy; }
+    void centerCursorPos() { DisplayMetrics m = metrics(); cx = m.widthPixels / 2f; cy = m.heightPixels / 2f; }
+    void centerCursor() { centerCursorPos(); showCursor(); }
+
+    private void addCursor() {
+        main.post(new Runnable() { public void run() {
+            try {
+                cursor = new Cursor(RemoteService.this);
+                int size = (int) (36 * getResources().getDisplayMetrics().density);
+                cursorLp = new WindowManager.LayoutParams(size, size,
+                        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                        PixelFormat.TRANSLUCENT);
+                cursorLp.gravity = Gravity.TOP | Gravity.LEFT;
+                cursorLp.layoutInDisplayCutoutMode = 1;   // SHORT_EDGES: same coordinates as taps
+                cursor.setVisibility(View.GONE);
+                wm.addView(cursor, cursorLp);
+            } catch (Exception ignored) { cursor = null; }
+        }});
+    }
+
+    private void moveCursor(final float dx, final float dy) {
+        onMain(new Runnable() { public void run() {
+            DisplayMetrics m = metrics();
+            if (cx < 0) centerCursorPos();
+            cx = Math.max(0, Math.min(m.widthPixels - 1, cx + dx));
+            cy = Math.max(0, Math.min(m.heightPixels - 1, cy + dy));
+            showCursor();
+        }});
+    }
+
+    private void showCursor() {
+        if (cursor == null) return;
+        cursorLp.x = (int) cx - cursorLp.width / 2; cursorLp.y = (int) cy - cursorLp.height / 2;
+        try { wm.updateViewLayout(cursor, cursorLp); } catch (Exception ignored) {}
+        cursor.setVisibility(View.VISIBLE);
+        main.removeCallbacks(hideCursor);
+        main.postDelayed(hideCursor, 6000);
+    }
+
+    private String tapAt(float x, float y, long ms) {
+        Path p = new Path();
+        p.moveTo(x, y);
+        return gesture(p, ms) ? "ok" : "err gesture";
+    }
+
+    private String scroll(float dx, float dy) {
+        DisplayMetrics m = metrics();
+        float x = cx < 0 ? m.widthPixels / 2f : cx, y = cy < 0 ? m.heightPixels / 2f : cy;
+        // finger moves opposite to content: dy>0 means "scroll content down" (finger up)
+        float ex = clamp(x - dx, 1, m.widthPixels - 2), ey = clamp(y - dy, 1, m.heightPixels - 2);
+        Path p = new Path(); p.moveTo(x, y); p.lineTo(ex, ey);
+        return gesture(p, 250) ? "ok" : "err gesture";
+    }
+
+    private String swipeDir(String d) {
+        DisplayMetrics m = metrics();
+        float w = m.widthPixels, h = m.heightPixels;
+        Path p = new Path();
+        switch (d) {   // direction the content moves toward the viewer's intent: "down" = see lower content
+            case "down": p.moveTo(w / 2, h * 0.75f); p.lineTo(w / 2, h * 0.25f); break;
+            case "up": p.moveTo(w / 2, h * 0.25f); p.lineTo(w / 2, h * 0.75f); break;
+            case "right": p.moveTo(w * 0.8f, h / 2); p.lineTo(w * 0.2f, h / 2); break;
+            case "left": p.moveTo(w * 0.2f, h / 2); p.lineTo(w * 0.8f, h / 2); break;
+            default: return "err direction";
+        }
+        return gesture(p, 300) ? "ok" : "err gesture";
+    }
+
+    static float clamp(float v, float lo, float hi) { return Math.max(lo, Math.min(hi, v)); }
+
+    private boolean gesture(Path p, long ms) {
+        GestureDescription g = new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(p, 0, Math.max(1, ms))).build();
+        final boolean[] ok = {false};
+        final CountDownLatch done = new CountDownLatch(1);
+        boolean sent = dispatchGesture(g, new GestureResultCallback() {
+            @Override public void onCompleted(GestureDescription d) { ok[0] = true; done.countDown(); }
+            @Override public void onCancelled(GestureDescription d) { done.countDown(); }
+        }, main);
+        if (!sent) return false;
+        try { done.await(ms + 1500, TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) {}
+        return ok[0];
+    }
+
+    // ----- text
+    private AccessibilityNodeInfo focusedEditable() {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) return null;
+        AccessibilityNodeInfo f = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+        if (f != null && f.isEditable()) return f;
+        // no focused field: take the first editable field on screen
+        List<AccessibilityNodeInfo> all = new ArrayList<>();
+        collect(root, all, 0);
+        for (AccessibilityNodeInfo n : all) if (n.isEditable() && n.isVisibleToUser()) return n;
+        return null;
+    }
+
+    private String setText(String s, boolean append) {
+        AccessibilityNodeInfo n = focusedEditable();
+        if (n == null) return "err no text field";
+        if (!n.isFocused()) n.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+        String cur = currentText(n);
+        Bundle b = new Bundle();
+        b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, append ? cur + s : s);
+        return n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b) ? "ok" : "err set text refused";
+    }
+
+    private static String currentText(AccessibilityNodeInfo n) {
+        CharSequence t = n.getText();
+        if (t == null) return "";
+        if (n.isShowingHintText()) return "";
+        return t.toString();
+    }
+
+    private String backspace() {
+        AccessibilityNodeInfo n = focusedEditable();
+        if (n == null) return "err no text field";
+        String cur = currentText(n);
+        if (cur.isEmpty()) return "ok";
+        int cut = cur.offsetByCodePoints(cur.length(), -1);
+        Bundle b = new Bundle();
+        b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, cur.substring(0, cut));
+        return n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b) ? "ok" : "err";
+    }
+
+    private String enter() {
+        AccessibilityNodeInfo n = focusedEditable();
+        if (n != null && Build.VERSION.SDK_INT >= 30
+                && n.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.getId())) return "ok";
+        return performGlobalAction(20) ? "ok" : "err";   // fall back to D-pad center
+    }
+
+    // ----- audio
+    private String volume(String d) {
+        AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+        int dir;
+        switch (d) {
+            case "up": dir = AudioManager.ADJUST_RAISE; break;
+            case "down": dir = AudioManager.ADJUST_LOWER; break;
+            case "mute": dir = AudioManager.ADJUST_TOGGLE_MUTE; break;
+            default: return "err";
+        }
+        am.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, AudioManager.FLAG_SHOW_UI);
+        return "ok";
+    }
+
+    private String media(String k) {
+        int code;
+        switch (k) {
+            case "playpause": code = KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE; break;
+            case "play": code = KeyEvent.KEYCODE_MEDIA_PLAY; break;
+            case "pause": code = KeyEvent.KEYCODE_MEDIA_PAUSE; break;
+            case "next": code = KeyEvent.KEYCODE_MEDIA_NEXT; break;
+            case "prev": code = KeyEvent.KEYCODE_MEDIA_PREVIOUS; break;
+            case "stop": code = KeyEvent.KEYCODE_MEDIA_STOP; break;
+            case "ff": code = KeyEvent.KEYCODE_MEDIA_FAST_FORWARD; break;
+            case "rew": code = KeyEvent.KEYCODE_MEDIA_REWIND; break;
+            default: return "err";
+        }
+        AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+        am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, code));
+        am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, code));
+        return "ok";
+    }
+
+    // ----- apps
+    private String launch(String pkg) {
+        Intent i = getPackageManager().getLaunchIntentForPackage(pkg);
+        if (i == null) i = getPackageManager().getLeanbackLaunchIntentForPackage(pkg);
+        if (i == null) return "err not installed: " + pkg;
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+        startActivity(i);
+        return "ok";
+    }
+
+    private String youtube(String q) {
+        try {
+            Intent i = new Intent(Intent.ACTION_SEARCH);
+            i.setPackage("com.google.android.youtube");
+            i.putExtra("query", q);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+            return "ok";
+        } catch (ActivityNotFoundException e) {
+            return openUrl("https://www.youtube.com/results?search_query=" + Uri.encode(q));
+        }
+    }
+
+    private String openUrl(String u) {
+        Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(u));
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try { startActivity(i); return "ok"; } catch (ActivityNotFoundException e) { return "err no app for url"; }
+    }
+
+    private String apps() {
+        PackageManager pm = getPackageManager();
+        Intent q = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+        List<ResolveInfo> list = pm.queryIntentActivities(q, 0);
+        StringBuilder sb = new StringBuilder();
+        java.util.HashSet<String> seen = new java.util.HashSet<>();
+        for (ResolveInfo r : list) {
+            String pkg = r.activityInfo.packageName;
+            if (!seen.add(pkg) || pkg.equals(getPackageName())) continue;
+            String label = String.valueOf(r.loadLabel(pm)).replace('\t', ' ').replace('\n', ' ');
+            sb.append(label).append('\t').append(pkg).append('\n');
+        }
+        return sb.append("end").toString();
+    }
+
+    // ----- screen reading
+    private void collect(AccessibilityNodeInfo n, List<AccessibilityNodeInfo> out, int depth) {
+        if (n == null || depth > 40 || out.size() > 1500) return;
+        out.add(n);
+        for (int i = 0; i < n.getChildCount(); i++) collect(n.getChild(i), out, depth + 1);
+    }
+
+    private static String label(AccessibilityNodeInfo n) {
+        CharSequence t = n.getText();
+        if (t == null || t.length() == 0) t = n.getContentDescription();
+        if (t == null) return "";
+        return t.toString().replace('\n', ' ').replace('\t', ' ').trim();
+    }
+
+    private String screen() {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) return "app: ?\nend";
+        List<AccessibilityNodeInfo> all = new ArrayList<>();
+        collect(root, all, 0);
+        final List<Object[]> rows = new ArrayList<>();
+        Rect r = new Rect();
+        for (AccessibilityNodeInfo n : all) {
+            String l = label(n);
+            if (l.isEmpty() || !n.isVisibleToUser()) continue;
+            n.getBoundsInScreen(r);
+            boolean click = n.isClickable() || clickableParent(n) != null;
+            if (l.length() > 80) l = l.substring(0, 80) + "…";
+            rows.add(new Object[]{r.top, r.left, (click ? "[c] " : "") + (n.isEditable() ? "[입력칸] " : "") + (n.isFocused() ? "[선택됨] " : "") + l});
+        }
+        Collections.sort(rows, new Comparator<Object[]>() { public int compare(Object[] a, Object[] b) {
+            int c = Integer.compare((Integer) a[0], (Integer) b[0]);
+            return c != 0 ? c : Integer.compare((Integer) a[1], (Integer) b[1]);
+        }});
+        StringBuilder sb = new StringBuilder("app: ").append(root.getPackageName()).append('\n');
+        int count = 0;
+        for (Object[] row : rows) { if (count++ >= 70) break; sb.append(row[2]).append('\n'); }
+        return sb.append("end").toString();
+    }
+
+    private static AccessibilityNodeInfo clickableParent(AccessibilityNodeInfo n) {
+        AccessibilityNodeInfo p = n.getParent();
+        for (int i = 0; p != null && i < 6; i++) { if (p.isClickable()) return p; p = p.getParent(); }
+        return null;
+    }
+
+    private boolean clickNode(AccessibilityNodeInfo n) {
+        AccessibilityNodeInfo target = n.isClickable() ? n : clickableParent(n);
+        if (target != null && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true;
+        Rect r = new Rect();
+        n.getBoundsInScreen(r);
+        return tapAt(r.exactCenterX(), r.exactCenterY(), 60).equals("ok");
+    }
+
+    private String clickText(String want) {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) return "err no window";
+        String w = want.toLowerCase(Locale.ROOT).trim();
+        List<AccessibilityNodeInfo> all = new ArrayList<>();
+        collect(root, all, 0);
+        AccessibilityNodeInfo best = null;
+        for (AccessibilityNodeInfo n : all) {        // exact match first, then contains
+            if (n.isVisibleToUser() && label(n).toLowerCase(Locale.ROOT).equals(w)) { best = n; break; }
+        }
+        if (best == null) for (AccessibilityNodeInfo n : all) {
+            if (n.isVisibleToUser() && label(n).toLowerCase(Locale.ROOT).contains(w)) { best = n; break; }
+        }
+        if (best == null) return "err not found: " + want;
+        return clickNode(best) ? "ok" : "err click failed";
+    }
+
+    // ---------------------------------------------------------------- utils
+    private void onMain(final Runnable r) {
+        if (Looper.myLooper() == Looper.getMainLooper()) { r.run(); return; }
+        final CountDownLatch l = new CountDownLatch(1);
+        main.post(new Runnable() { public void run() { try { r.run(); } finally { l.countDown(); } } });
+        try { l.await(2, TimeUnit.SECONDS); } catch (InterruptedException ignored) {}
+    }
+
+    private void toast(final String s) {
+        main.post(new Runnable() { public void run() { Toast.makeText(RemoteService.this, s, Toast.LENGTH_SHORT).show(); } });
+    }
+
+    private static void sleep(long ms) { try { Thread.sleep(ms); } catch (InterruptedException ignored) {} }
+
+    /** A simple ring-and-dot mouse pointer. */
+    static class Cursor extends View {
+        final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG), dot = new Paint(Paint.ANTI_ALIAS_FLAG);
+        Cursor(Context c) {
+            super(c);
+            ring.setStyle(Paint.Style.STROKE); ring.setColor(0xFFFFFFFF);
+            ring.setStrokeWidth(4 * c.getResources().getDisplayMetrics().density);
+            ring.setShadowLayer(6, 0, 0, 0xFF000000);
+            dot.setColor(0xFFFFC107);
+            setLayerType(LAYER_TYPE_SOFTWARE, null);
+        }
+        @Override protected void onDraw(Canvas c) {
+            float r = getWidth() / 2f;
+            c.drawCircle(r, r, r * 0.6f, ring);
+            c.drawCircle(r, r, r * 0.2f, dot);
+        }
+    }
+}

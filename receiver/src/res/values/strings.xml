@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">플립TV 수신기</string>
+    <string name="a11y_desc">같은 와이파이의 플립TV 리모컨 앱에서 보낸 방향키·터치·글자 입력·앱 실행 명령을 이 기기에서 대신 눌러 줍니다.</string>
+</resources>
