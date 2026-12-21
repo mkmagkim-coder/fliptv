@@ -2,6 +2,10 @@ package com.fliptv.receiver;
 
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
@@ -76,12 +80,30 @@ public class RemoteService extends AccessibilityService {
             mcLock.setReferenceCounted(false);
             mcLock.acquire();
         } catch (Exception ignored) {}
+        goForeground();
         addCursor();
         applyKeepScreenOn();
         new Thread(new Runnable() { public void run() { tcpLoop(); } }, "fliptv-tcp").start();
         new Thread(new Runnable() { public void run() { udpLoop(); } }, "fliptv-udp").start();
         toast("플립TV 수신기 켜짐");
     }
+
+    /** A foreground notification keeps memory managers (e.g. TCL TGuard) from killing the receiver. */
+    private void goForeground() {
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            NotificationChannel ch = new NotificationChannel("fliptv", "플립TV 수신기", NotificationManager.IMPORTANCE_LOW);
+            ch.setShowBadge(false);
+            nm.createNotificationChannel(ch);
+            PendingIntent pi = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
+            Notification n = new Notification.Builder(this, "fliptv")
+                    .setSmallIcon(R.drawable.icon).setContentTitle("플립TV 수신기 켜짐")
+                    .setContentText("리모컨 명령을 기다리는 중").setContentIntent(pi).setOngoing(true).build();
+            startForeground(1, n);
+        } catch (Exception ignored) {}
+    }
+
+    @Override public int onStartCommand(Intent i, int flags, int id) { return START_STICKY; }
 
     @Override public void onAccessibilityEvent(AccessibilityEvent event) {}
     @Override public void onInterrupt() {}
@@ -326,7 +348,68 @@ public class RemoteService extends AccessibilityService {
     private String tapAt(float x, float y, long ms) {
         Path p = new Path();
         p.moveTo(x, y);
-        return gesture(p, ms) ? "ok" : "err gesture";
+        if (gesture(p, ms)) return "ok";
+        // Some TVs refuse injected touches: press the on-screen item under the point instead.
+        AccessibilityNodeInfo n = nodeAt((int) x, (int) y, false);
+        if (n == null) return "err nothing under cursor";
+        int act = ms >= 500 ? AccessibilityNodeInfo.ACTION_LONG_CLICK : AccessibilityNodeInfo.ACTION_CLICK;
+        for (AccessibilityNodeInfo t = n; t != null; t = t.getParent()) {
+            if ((act == AccessibilityNodeInfo.ACTION_CLICK ? t.isClickable() : t.isLongClickable()) && t.performAction(act)) return "ok";
+        }
+        n.performAction(AccessibilityNodeInfo.ACTION_FOCUS);   // last resort: focus it, then press OK
+        return performGlobalAction(20) ? "ok" : "err click refused";
+    }
+
+    /** Smallest visible node whose bounds hold (x,y), across all windows; scrollableOnly picks scroll containers. */
+    private AccessibilityNodeInfo nodeAt(int x, int y, boolean scrollableOnly) {
+        List<AccessibilityNodeInfo> roots = new ArrayList<>();
+        try { for (android.view.accessibility.AccessibilityWindowInfo w : getWindows()) if (w.getRoot() != null) roots.add(w.getRoot()); } catch (Exception ignored) {}
+        if (roots.isEmpty() && getRootInActiveWindow() != null) roots.add(getRootInActiveWindow());
+        AccessibilityNodeInfo best = null; long bestArea = Long.MAX_VALUE;
+        Rect r = new Rect();
+        for (AccessibilityNodeInfo root : roots) {
+            List<AccessibilityNodeInfo> all = new ArrayList<>();
+            collect(root, all, 0);
+            for (AccessibilityNodeInfo n : all) {
+                if (!n.isVisibleToUser() || (scrollableOnly && !n.isScrollable())) continue;
+                n.getBoundsInScreen(r);
+                if (!r.contains(x, y)) continue;
+                long area = (long) r.width() * r.height();
+                if (area > 0 && area < bestArea) { bestArea = area; best = n; }
+            }
+        }
+        return best;
+    }
+
+    /** Scroll fallback: accessibility scroll action on the container under the point, else D-pad. */
+    private String scrollAction(int x, int y, String dir) {
+        AccessibilityNodeInfo n = nodeAt(x, y, true);
+        if (n == null) {   // no container under the cursor: take the biggest scrollable on screen
+            AccessibilityNodeInfo root = getRootInActiveWindow();
+            if (root != null) {
+                List<AccessibilityNodeInfo> all = new ArrayList<>(); collect(root, all, 0);
+                Rect r = new Rect(); long big = 0;
+                for (AccessibilityNodeInfo c : all) if (c.isScrollable() && c.isVisibleToUser()) {
+                    c.getBoundsInScreen(r); long a = (long) r.width() * r.height(); if (a > big) { big = a; n = c; }
+                }
+            }
+        }
+        if (n != null) {
+            AccessibilityNodeInfo.AccessibilityAction a;
+            switch (dir) {
+                case "down": a = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN; break;
+                case "up": a = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP; break;
+                case "right": a = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT; break;
+                default: a = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT;
+            }
+            if (n.performAction(a.getId())) return "ok";
+            int simple = dir.equals("down") || dir.equals("right") ? AccessibilityNodeInfo.ACTION_SCROLL_FORWARD : AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD;
+            if (n.performAction(simple)) return "ok";
+        }
+        int key = dir.equals("down") ? 17 : dir.equals("up") ? 16 : dir.equals("right") ? 19 : 18;
+        boolean ok = true;
+        for (int i = 0; i < 3; i++) ok &= performGlobalAction(key);
+        return ok ? "ok" : "err scroll refused";
     }
 
     private String scroll(float dx, float dy) {
@@ -335,7 +418,9 @@ public class RemoteService extends AccessibilityService {
         // finger moves opposite to content: dy>0 means "scroll content down" (finger up)
         float ex = clamp(x - dx, 1, m.widthPixels - 2), ey = clamp(y - dy, 1, m.heightPixels - 2);
         Path p = new Path(); p.moveTo(x, y); p.lineTo(ex, ey);
-        return gesture(p, 250) ? "ok" : "err gesture";
+        if (gesture(p, 250)) return "ok";
+        String dir = Math.abs(dy) >= Math.abs(dx) ? (dy > 0 ? "down" : "up") : (dx > 0 ? "right" : "left");
+        return scrollAction((int) x, (int) y, dir);
     }
 
     private String swipeDir(String d) {
@@ -349,7 +434,8 @@ public class RemoteService extends AccessibilityService {
             case "left": p.moveTo(w * 0.2f, h / 2); p.lineTo(w * 0.8f, h / 2); break;
             default: return "err direction";
         }
-        return gesture(p, 300) ? "ok" : "err gesture";
+        if (gesture(p, 300)) return "ok";
+        return scrollAction((int) (w / 2), (int) (h / 2), d);
     }
 
     static float clamp(float v, float lo, float hi) { return Math.max(lo, Math.min(hi, v)); }

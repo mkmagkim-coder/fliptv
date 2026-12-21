@@ -80,9 +80,13 @@ public class Conn {
         return r[0] == null ? "err timeout" : r[0];
     }
 
+    // The receiver can be restarted by the TV's memory manager; it is back within a few seconds.
+    static final long[] RETRY_MS = {0, 400, 800, 1200, 1600, 2000, 2500};
+
     private String call(String line) {
-        for (int attempt = 0; attempt < 2; attempt++) {
-            if (!isConnected() && !tryConnect()) return "err not connected";
+        for (int attempt = 0; attempt < RETRY_MS.length; attempt++) {
+            if (RETRY_MS[attempt] > 0) { try { Thread.sleep(RETRY_MS[attempt]); } catch (InterruptedException e) { break; } }
+            if (!isConnected() && !tryConnect()) continue;
             try {
                 out.write((line.replace('\n', ' ') + "\n").getBytes("UTF-8"));
                 out.flush();

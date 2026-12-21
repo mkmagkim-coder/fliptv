@@ -30,3 +30,9 @@ adb shell dumpsys deviceidle whitelist +com.fliptv.receiver       # 선택, 효�
 3. **`dispatchGesture`가 즉시 false** (`click`/`tap`/`longclick`/`swipe`/`scroll` → `err gesture`): 이 TV에서는 접근성 제스처 주입이 거부된다(capability 33에 제스처 권한은 포함). 방향키·확인·뒤로·홈·`clicktext`·글자 입력·앱 실행·볼륨은 정상. 대안 후보(미구현): 커서 위치의 노드를 찾아 `ACTION_CLICK`.
 4. 글자 입력(`text`/`append`)은 입력창이 열려 있을 때만 된다(`err no text field`). SmartTube는 검색 화면을 먼저 연다.
 5. `adb screencap`은 이 TV에서 영상 재생 화면이 통째로 검게 나온다(재생 여부는 `dumpsys media_session`의 state/position으로 확인).
+
+## 1.1 (Dec 21)
+- 수신기: 알림이 붙은 포그라운드 서비스로 실행해 TV 메모리 관리(TGuard)가 끄지 않게 함
+- 수신기: 제스처가 거부되면 커서 밑 화면 요소를 직접 누르고(click/longclick/tap), 스크롤은 접근성 스크롤 동작 → 안 되면 방향키로 대신함
+- 리모컨: 연결이 끊기면 약 8초 동안 자동으로 다시 연결해 명령을 보냄
+- 1.0과 같은 서명이라 덮어 설치 가능
