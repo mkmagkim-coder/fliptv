@@ -68,6 +68,12 @@ public class RemoteService extends AccessibilityService {
     private DatagramSocket udp;
     private volatile boolean running;
     private float cx = -1, cy = -1;
+    // Android 12 and older have no injected D-pad: we keep our own selection and draw a frame around it.
+    private AccessibilityNodeInfo vfocus;
+    private boolean vReal;
+    private Frame frame;
+    private WindowManager.LayoutParams frameLp;
+    private final Runnable hideFrame = new Runnable() { public void run() { if (frame != null) frame.setVisibility(View.GONE); } };
     private final Runnable hideCursor = new Runnable() { public void run() { if (cursor != null) cursor.setVisibility(View.GONE); } };
 
     @Override protected void onServiceConnected() {
@@ -82,6 +88,7 @@ public class RemoteService extends AccessibilityService {
         } catch (Exception ignored) {}
         goForeground();
         addCursor();
+        if (Build.VERSION.SDK_INT < 33) addFrame();
         applyKeepScreenOn();
         new Thread(new Runnable() { public void run() { tcpLoop(); } }, "fliptv-tcp").start();
         new Thread(new Runnable() { public void run() { udpLoop(); } }, "fliptv-udp").start();
@@ -105,7 +112,11 @@ public class RemoteService extends AccessibilityService {
 
     @Override public int onStartCommand(Intent i, int flags, int id) { return START_STICKY; }
 
-    @Override public void onAccessibilityEvent(AccessibilityEvent event) {}
+    @Override public void onAccessibilityEvent(AccessibilityEvent event) {
+        if (event != null && event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && frame != null) {
+            main.removeCallbacks(hideFrame); main.post(hideFrame);
+        }
+    }
     @Override public void onInterrupt() {}
 
     @Override public void onDestroy() {
@@ -116,6 +127,7 @@ public class RemoteService extends AccessibilityService {
         try { if (mcLock != null) mcLock.release(); } catch (Exception ignored) {}
         try { if (screenLock != null && screenLock.isHeld()) screenLock.release(); } catch (Exception ignored) {}
         try { if (cursor != null) wm.removeView(cursor); } catch (Exception ignored) {}
+        try { if (frame != null) wm.removeView(frame); } catch (Exception ignored) {}
         try { if (keepOn != null) wm.removeView(keepOn); } catch (Exception ignored) {}
         super.onDestroy();
     }
@@ -284,21 +296,202 @@ public class RemoteService extends AccessibilityService {
         return performGlobalAction(a) ? "ok" : "err action refused";
     }
 
-    /** Android 12 and older: no injected D-pad, so move accessibility focus instead. */
+    /**
+     * Android 12 and older (e.g. Android 11 TVs): there is no way to inject a D-pad key, so we move the
+     * selection ourselves. We ask the app to focus the item (its own highlight shows when that works),
+     * and always draw our own yellow frame so the selection is visible even when it doesn't.
+     */
     private String dpadFallback(String k) {
         AccessibilityNodeInfo root = getRootInActiveWindow();
         if (root == null) return "err no window";
-        AccessibilityNodeInfo f = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
-        if (f == null) f = root.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY);
-        if (k.equals("ok") || k.equals("center")) {
-            if (f == null) return "err nothing focused";
-            return clickNode(f) ? "ok" : "err";
+        AccessibilityNodeInfo f = currentSelection(root);
+        if (f == null) {   // nothing selected yet: first press selects the item nearest the cursor
+            AccessibilityNodeInfo n = nearest(candidates(root), cursorX(), cursorY());
+            if (n == null) return "err nothing to select";
+            select(n);
+            return "ok";
         }
+        if (k.equals("ok") || k.equals("center")) return clickNode(f) ? "ok" : "err click failed";
         int dir = k.equals("up") ? View.FOCUS_UP : k.equals("down") ? View.FOCUS_DOWN : k.equals("left") ? View.FOCUS_LEFT : View.FOCUS_RIGHT;
-        AccessibilityNodeInfo n = f != null ? f.focusSearch(dir) : null;
-        if (n == null) return "err";
-        n.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+        Rect cur = new Rect(); f.getBoundsInScreen(cur);
+        AccessibilityNodeInfo n = null;
+        try { n = f.focusSearch(dir); } catch (Exception ignored) {}
+        if (n != null && (!n.isVisibleToUser() || n.equals(f))) n = null;   // the app's own answer, as a real remote would get
+        if (n == null) n = best(candidates(root), cur, k);
+        if (n == null) {   // at the edge of what's on screen: scroll the list, then look again
+            if (scrollFor(f, root, k)) {
+                sleep(400);
+                root = getRootInActiveWindow();
+                if (root == null) return "err no window";
+                Rect ref = cur;
+                if (f.refresh() && f.isVisibleToUser()) { ref = new Rect(); f.getBoundsInScreen(ref); }
+                n = best(candidates(root), ref, k);
+                if (n == null) n = nearest(candidates(root), ref.exactCenterX(), ref.exactCenterY());
+            }
+        }
+        if (n == null) { flashFrame(cur); return "err edge"; }
+        select(n);
         return "ok";
+    }
+
+    /** What the D-pad should move from: the app's own focus if our focusing works there, else our selection. */
+    private AccessibilityNodeInfo currentSelection(AccessibilityNodeInfo root) {
+        AccessibilityNodeInfo input = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+        if (input != null && (!input.isVisibleToUser() || input.equals(root))) input = null;
+        AccessibilityNodeInfo v = vfocus;
+        if (v != null && !(v.refresh() && v.isVisibleToUser() && v.getWindowId() == root.getWindowId())) { v = null; vfocus = null; }
+        if (v != null && (!vReal || input == null)) return v;
+        if (input != null) return input;
+        AccessibilityNodeInfo a = root.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY);
+        return a != null && a.isVisibleToUser() ? a : null;
+    }
+
+    /** Items you could select: visible, enabled, focusable or clickable, not the size of the whole screen. */
+    private List<AccessibilityNodeInfo> candidates(AccessibilityNodeInfo root) {
+        List<AccessibilityNodeInfo> all = new ArrayList<>();
+        collect(root, all, 0);
+        DisplayMetrics m = metrics();
+        long screen = (long) m.widthPixels * m.heightPixels;
+        java.util.HashSet<AccessibilityNodeInfo> set = new java.util.HashSet<>();
+        Rect r = new Rect();
+        for (AccessibilityNodeInfo n : all) {
+            if (!n.isVisibleToUser() || !n.isEnabled()) continue;
+            if (!(n.isFocusable() || n.isClickable() || n.isLongClickable())) continue;
+            n.getBoundsInScreen(r);
+            if (r.width() < 8 || r.height() < 8) continue;
+            if ((long) r.width() * r.height() > screen * 0.6) continue;
+            set.add(n);
+        }
+        List<AccessibilityNodeInfo> out = new ArrayList<>();
+        for (AccessibilityNodeInfo n : set) {   // keep the outer item when a card holds clickable parts
+            boolean inner = false;
+            AccessibilityNodeInfo p = n.getParent();
+            for (int i = 0; p != null && i < 8; i++) { if (set.contains(p)) { inner = true; break; } p = p.getParent(); }
+            if (!inner) out.add(n);
+        }
+        return out;
+    }
+
+    private static boolean inDirection(Rect cur, AccessibilityNodeInfo n, String k) {
+        Rect c = new Rect(); n.getBoundsInScreen(c);
+        int slop = 4;
+        switch (k) {
+            case "up": return c.centerY() < cur.top + slop && c.bottom <= cur.centerY();
+            case "down": return c.centerY() > cur.bottom - slop && c.top >= cur.centerY();
+            case "left": return c.centerX() < cur.left + slop && c.right <= cur.centerX();
+            default: return c.centerX() > cur.right - slop && c.left >= cur.centerX();
+        }
+    }
+
+    /** Same idea as Android's own FocusFinder: closest along the direction, lined-up items first. */
+    private static AccessibilityNodeInfo best(List<AccessibilityNodeInfo> cands, Rect cur, String k) {
+        AccessibilityNodeInfo best = null; double bestScore = Double.MAX_VALUE;
+        Rect c = new Rect();
+        boolean vertical = k.equals("up") || k.equals("down");
+        for (AccessibilityNodeInfo n : cands) {
+            n.getBoundsInScreen(c);
+            if (c.equals(cur) || !inDirection(cur, n, k)) continue;
+            double major;
+            switch (k) {
+                case "up": major = cur.top - c.bottom; break;
+                case "down": major = c.top - cur.bottom; break;
+                case "left": major = cur.left - c.right; break;
+                default: major = c.left - cur.right;
+            }
+            major = Math.max(0, major);
+            boolean beam = vertical ? (c.right > cur.left && c.left < cur.right) : (c.bottom > cur.top && c.top < cur.bottom);
+            double minor = beam ? 0 : vertical ? Math.abs(c.centerX() - cur.centerX()) : Math.abs(c.centerY() - cur.centerY());
+            double score = 13 * major * major + minor * minor + (beam ? 0 : 1e7);
+            if (score < bestScore) { bestScore = score; best = n; }
+        }
+        return best;
+    }
+
+    private static AccessibilityNodeInfo nearest(List<AccessibilityNodeInfo> cands, float x, float y) {
+        AccessibilityNodeInfo best = null; double bd = Double.MAX_VALUE;
+        Rect r = new Rect();
+        for (AccessibilityNodeInfo n : cands) {
+            n.getBoundsInScreen(r);
+            double dx = x < r.left ? r.left - x : x > r.right ? x - r.right : 0;
+            double dy = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0;
+            double d = dx * dx + dy * dy;
+            if (d < bd) { bd = d; best = n; }
+        }
+        return best;
+    }
+
+    /** Scroll the list that holds the selection (or the biggest list on screen) one step toward k. */
+    private boolean scrollFor(AccessibilityNodeInfo f, AccessibilityNodeInfo root, String k) {
+        AccessibilityNodeInfo s = f;
+        for (int i = 0; s != null && i < 15 && !s.isScrollable(); i++) s = s.getParent();
+        if (s == null || !s.isScrollable()) {
+            List<AccessibilityNodeInfo> all = new ArrayList<>(); collect(root, all, 0);
+            Rect r = new Rect(); long big = 0; s = null;
+            for (AccessibilityNodeInfo c : all) if (c.isScrollable() && c.isVisibleToUser()) {
+                c.getBoundsInScreen(r); long a = (long) r.width() * r.height(); if (a > big) { big = a; s = c; }
+            }
+        }
+        if (s == null) return false;
+        AccessibilityNodeInfo.AccessibilityAction a;
+        switch (k) {
+            case "down": a = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN; break;
+            case "up": a = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP; break;
+            case "right": a = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT; break;
+            default: a = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT;
+        }
+        if (s.performAction(a.getId())) return true;
+        return s.performAction(k.equals("down") || k.equals("right") ? AccessibilityNodeInfo.ACTION_SCROLL_FORWARD : AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD);
+    }
+
+    /** Make n the selection: ask the app to focus it, bring it on screen, frame it, park the cursor on it. */
+    private void select(AccessibilityNodeInfo n) {
+        vfocus = n;
+        boolean took = n.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+        Rect r = new Rect(); n.getBoundsInScreen(r);
+        DisplayMetrics m = metrics();
+        if (r.top < 0 || r.left < 0 || r.bottom > m.heightPixels || r.right > m.widthPixels) {
+            n.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN.getId());
+            sleep(250);
+        }
+        vReal = took && n.refresh() && n.isFocused();
+        n.getBoundsInScreen(r);
+        cx = clamp(r.exactCenterX(), 0, m.widthPixels - 1);
+        cy = clamp(r.exactCenterY(), 0, m.heightPixels - 1);
+        showFrame(r, vReal ? 2500 : 20000);
+    }
+
+    private void flashFrame(Rect r) { showFrame(r, 800); }
+
+    private void addFrame() {
+        main.post(new Runnable() { public void run() {
+            try {
+                frame = new Frame(RemoteService.this);
+                frameLp = new WindowManager.LayoutParams(1, 1,
+                        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                        PixelFormat.TRANSLUCENT);
+                frameLp.gravity = Gravity.TOP | Gravity.LEFT;
+                if (Build.VERSION.SDK_INT >= 28) frameLp.layoutInDisplayCutoutMode = 1;
+                frame.setVisibility(View.GONE);
+                wm.addView(frame, frameLp);
+            } catch (Exception ignored) { frame = null; }
+        }});
+    }
+
+    private void showFrame(final Rect r, final long ms) {
+        onMain(new Runnable() { public void run() {
+            if (frame == null) return;
+            int pad = (int) (6 * getResources().getDisplayMetrics().density);
+            frameLp.x = r.left - pad; frameLp.y = r.top - pad;
+            frameLp.width = r.width() + pad * 2; frameLp.height = r.height() + pad * 2;
+            try { wm.updateViewLayout(frame, frameLp); } catch (Exception ignored) {}
+            frame.setVisibility(View.VISIBLE);
+            frame.invalidate();
+            main.removeCallbacks(hideFrame);
+            main.postDelayed(hideFrame, ms);
+            if (cursor != null) { main.removeCallbacks(hideCursor); cursor.setVisibility(View.GONE); }
+        }});
     }
 
     // ----- cursor / gestures
@@ -319,7 +512,7 @@ public class RemoteService extends AccessibilityService {
                                 | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                         PixelFormat.TRANSLUCENT);
                 cursorLp.gravity = Gravity.TOP | Gravity.LEFT;
-                cursorLp.layoutInDisplayCutoutMode = 1;   // SHORT_EDGES: same coordinates as taps
+                if (Build.VERSION.SDK_INT >= 28) cursorLp.layoutInDisplayCutoutMode = 1;   // SHORT_EDGES: same coordinates as taps
                 cursor.setVisibility(View.GONE);
                 wm.addView(cursor, cursorLp);
             } catch (Exception ignored) { cursor = null; }
@@ -357,6 +550,7 @@ public class RemoteService extends AccessibilityService {
             if ((act == AccessibilityNodeInfo.ACTION_CLICK ? t.isClickable() : t.isLongClickable()) && t.performAction(act)) return "ok";
         }
         n.performAction(AccessibilityNodeInfo.ACTION_FOCUS);   // last resort: focus it, then press OK
+        if (Build.VERSION.SDK_INT < 33) return "err click refused";
         return performGlobalAction(20) ? "ok" : "err click refused";
     }
 
@@ -406,6 +600,7 @@ public class RemoteService extends AccessibilityService {
             int simple = dir.equals("down") || dir.equals("right") ? AccessibilityNodeInfo.ACTION_SCROLL_FORWARD : AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD;
             if (n.performAction(simple)) return "ok";
         }
+        if (Build.VERSION.SDK_INT < 33) { String r = "ok"; for (int i = 0; i < 3; i++) r = dpadFallback(dir); return r; }
         int key = dir.equals("down") ? 17 : dir.equals("up") ? 16 : dir.equals("right") ? 19 : 18;
         boolean ok = true;
         for (int i = 0; i < 3; i++) ok &= performGlobalAction(key);
@@ -662,6 +857,23 @@ public class RemoteService extends AccessibilityService {
     }
 
     private static void sleep(long ms) { try { Thread.sleep(ms); } catch (InterruptedException ignored) {} }
+
+    /** Yellow rounded frame drawn around the selected item on Android 12 and older. */
+    static class Frame extends View {
+        final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final float d;
+        Frame(Context c) {
+            super(c);
+            d = c.getResources().getDisplayMetrics().density;
+            p.setStyle(Paint.Style.STROKE); p.setColor(0xFFFFC107); p.setStrokeWidth(4 * d);
+            p.setShadowLayer(6, 0, 0, 0xFF000000);
+            setLayerType(LAYER_TYPE_SOFTWARE, null);
+        }
+        @Override protected void onDraw(Canvas c) {
+            float h = 3 * d;
+            c.drawRoundRect(h, h, getWidth() - h, getHeight() - h, 10 * d, 10 * d, p);
+        }
+    }
 
     /** A simple ring-and-dot mouse pointer. */
     static class Cursor extends View {
