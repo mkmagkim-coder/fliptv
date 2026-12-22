@@ -109,3 +109,35 @@ TV 주소는 집 공유기 기준(지난번 192.168.0.118). 결과는 항목마�
 3. 수신기 재시작(접근성 껐다 켜기) 뒤 코드 없이 `atv status` ready 되는지.
 4. 안 되면 `atv log` 전체와 같은 시각 TV logcat(AtvRemote·KeyStore·ssl) 적기.
 5. 정리: `adb on`(디버깅 시작 때처럼), 키보드 T_IME 그대로, SmartTube 일시정지. 결과는 이 파일 맨 아래 "1.6 실측 결과"로 적고 main에 push.
+
+## 1.6 실측 결과 (2026-12-22, AM01 → 거실 TCL TV)
+0. 설치 **됨**: `adb install -r`, 접근성 껐다 켬, `info` version=1.6.
+1. 페어링·연결 **안 됨**: `adb off` → `atv forget` → `atv pair`(코드 506CD5, screencap) → `atv code` → checking-code → connecting(30초 넘게) → 약 50초 뒤 **needs-pair**. `info`: `ok sdk=30 adb=off atv=connecting ime=off keys=fallback version=1.6`(30초 시점).
+2·3. keys=atv 키 시험, 재시작 뒤 재연결: 진행 불가(확인 못 함).
+4. `atv log`(1.5와 같은 모양):
+   ```
+   13:29:46.797 pair: open 6467
+   13:29:48.223 pair: connected 127.0.0.1 TLSv1.3
+   13:29:48.387 pair: code shown on TV
+   13:30:03.428 pair: secret answer status 200 fields [1, 2, 41]
+   13:30:06.441 open 127.0.0.1:6466 tls SSLHandshakeException: connection closed / EOFException: connection closed
+   13:30:06.459 open 127.0.0.1:6466 tls1.2 SocketException: Connection reset
+   13:30:06.469 open 192.168.0.118:6466 tls SSLHandshakeException: connection closed / EOFException: connection closed
+   13:30:06.481 open 192.168.0.118:6466 tls1.2 SSLHandshakeException: connection closed / EOFException: connection closed
+   13:30:06.486 link: refused 1/10
+   … (5초 간격 같은 4줄, 가끔 Connection reset)
+   13:30:52.545 link: refused 10/10
+   ```
+   같은 시각 TV logcat:
+   ```
+   13:29:48.255 I/AtvRemote.TcpPairingServer: New client connected: /127.0.0.1:52362 (TLSv1.3 TLS_AES_128_GCM_SHA256)
+   13:30:03.404~417 W/KeyStore: KeyStore exception (code 7) ×4   (engineGetCertificate … cde.c / bun.a / cdi.run)
+   13:30:03.410 D/AtvRemote.KeyStoreManager: Deleting entry for atvremote-7ceffe28 + (CN=atvremote)
+   13:30:03.410 I/keystore: del USRPKEY/USRSKEY/USRCERT/CACERT_atvremote-7ceffe28 10025
+   ```
+   6466에 대해서는 `AtvRemote.ConnectedClients … connecting` 줄이 한 번도 없음(라이브러리 성공 때는 connecting → Communication starting → checkClientTrusted → connected 순으로 찍힘).
+- 추가 확인 1(원인 좁히기): androidtvremote2를 클라이언트 이름 **`atvremote`**로 페어링(인증서 `CN=atvremote`, `CA:TRUE, pathlen:0`, AM01에서 LAN 접속) → **6466 연결 됨**, DPAD_DOWN/UP 전송, TV logcat `Client 192.168.0.13:52484 connected`. 이때도 `Deleting entry for atvremote-6fdeee17 + (CN=atvremote)`가 찍힘 → 같은 CN의 이전 항목(수신기 1.6 것)을 정리하는 동작일 뿐, CN·CA 여부는 원인이 아님.
+- 추가 확인 2: TV 서버 인증서(6466·6467) subject = `CN=atvremote/G03_4K_GB/BeyondTV4/Smart TV Pro/84:C8:A0:5B:9E:72`(자체 서명).
+- 남은 차이(원인 후보): ① 수신기는 **TV 자기 자신**(127.0.0.1 / 192.168.0.118)에서 6466에 붙음 — 라이브러리는 다른 기기(LAN)에서 붙음. TV가 6466에서 자기 기기발 연결을 TLS 단계에서 끊는지 의심. ② 그 밖의 인증서 세부(유효 시작일·확장·서명) 또는 핸드셰이크 중 클라이언트 인증서가 실제로 안 나가는 경우. 수신기 인증서는 앱이 디버그 빌드가 아니라(`run-as: package not debuggable`) 꺼내서 AM01에서 같은 인증서로 붙어 보는 비교는 못 함. 다음 판에서 `atv log`에 보낸 클라이언트 인증서 subject·basicConstraints·notBefore와 핸드셰이크 중 서버가 요청한 CA 목록을 찍어 주면 가릴 수 있음.
+5. 정리 **됨**: `adb on`, 키보드 T_IME 그대로, SmartTube 재생 멈춤(AudioTrack idle). TV에 시험용 페어링 클라이언트 "AM01 atvtest", "AM01 atvtest2", "atvremote"(라이브러리)가 등록돼 있음.
+   - 마지막 `info`: `ok sdk=30 adb=ready atv=needs-pair ime=off keys=adb version=1.6`
