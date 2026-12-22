@@ -222,7 +222,7 @@ final class AtvRemote {
                         if (m.containsKey(1)) {          // remote_configure -> tell the TV who we are
                             write(linkOut, new Pb().msg(1, new Pb().num(1, 622).msg(2, new Pb()
                                     .str(1, "FlipTV").str(2, "FlipTV").num(3, 1).str(4, "1")
-                                    .str(5, "com.fliptv.receiver").str(6, "1.6"))).bytes());
+                                    .str(5, "com.fliptv.receiver").str(6, "1.7"))).bytes());
                             if (!"ready".equals(state)) readyAt = System.currentTimeMillis() + 2000;
                             state = "ready";
                         } else if (m.containsKey(2)) {   // remote_set_active
@@ -273,6 +273,8 @@ final class AtvRemote {
                     s.setSoTimeout(15000);
                     s.startHandshake();
                     host = h;
+                    log("tls: " + h + ":" + port + " " + s.getSession().getProtocol() + " " + s.getSession().getCipherSuite()
+                            + " sent our certificate: " + (s.getSession().getLocalCertificates() != null));
                     return s;
                 } catch (IOException e) {
                     refused = true; closeQuiet(raw);
@@ -296,18 +298,31 @@ final class AtvRemote {
     }
 
     private SSLContext tls() throws Exception {
-        KeyStore ks = KeyStore.getInstance(KeyStore.getDefaultType());
-        ks.load(null, null);
-        ks.setKeyEntry("fliptv", key(), new char[0], new Certificate[]{cert()});
-        KeyManagerFactory kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
-        kmf.init(ks, new char[0]);
+        final PrivateKey pk = key();
+        final X509Certificate[] chain = {cert()};
+        // Always offer our certificate, whatever list of issuers the TV sends; log what it asks for.
+        javax.net.ssl.X509ExtendedKeyManager km = new javax.net.ssl.X509ExtendedKeyManager() {
+            public String chooseClientAlias(String[] keyType, java.security.Principal[] issuers, Socket socket) {
+                log("tls: TV asks for a client certificate, key types " + java.util.Arrays.toString(keyType)
+                        + ", issuers " + (issuers == null ? "none" : java.util.Arrays.toString(issuers)));
+                return "fliptv";
+            }
+            public String chooseEngineClientAlias(String[] keyType, java.security.Principal[] issuers, javax.net.ssl.SSLEngine e) {
+                return chooseClientAlias(keyType, issuers, null);
+            }
+            public String chooseServerAlias(String keyType, java.security.Principal[] issuers, Socket socket) { return null; }
+            public String[] getClientAliases(String keyType, java.security.Principal[] issuers) { return new String[]{"fliptv"}; }
+            public String[] getServerAliases(String keyType, java.security.Principal[] issuers) { return null; }
+            public X509Certificate[] getCertificateChain(String alias) { return chain; }
+            public PrivateKey getPrivateKey(String alias) { return pk; }
+        };
         TrustManager trustAll = new X509TrustManager() {   // the TV's certificate is self-made; the pairing code proves it
             public void checkClientTrusted(X509Certificate[] c, String a) {}
             public void checkServerTrusted(X509Certificate[] c, String a) {}
             public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
         };
         SSLContext ctx = SSLContext.getInstance("TLS");
-        ctx.init(kmf.getKeyManagers(), new TrustManager[]{trustAll}, new SecureRandom());
+        ctx.init(new javax.net.ssl.KeyManager[]{km}, new TrustManager[]{trustAll}, new SecureRandom());
         return ctx;
     }
 
@@ -331,6 +346,8 @@ final class AtvRemote {
         }
         keyCache = KeyFactory.getInstance("RSA").generatePrivate(new PKCS8EncodedKeySpec(readFile(kf)));
         certCache = (X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(new ByteArrayInputStream(readFile(cf)));
+        log("cert: " + certCache.getSubjectX500Principal() + " CA=" + (certCache.getBasicConstraints() >= 0)
+                + " from " + certCache.getNotBefore() + " sig " + certCache.getSigAlgName());
     }
 
     /** A minimal X.509 v3 certificate, CN=FlipTV, signed with its own key (SHA-256 with RSA). */

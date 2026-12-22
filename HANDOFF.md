@@ -141,3 +141,11 @@ TV 주소는 집 공유기 기준(지난번 192.168.0.118). 결과는 항목마�
 - 남은 차이(원인 후보): ① 수신기는 **TV 자기 자신**(127.0.0.1 / 192.168.0.118)에서 6466에 붙음 — 라이브러리는 다른 기기(LAN)에서 붙음. TV가 6466에서 자기 기기발 연결을 TLS 단계에서 끊는지 의심. ② 그 밖의 인증서 세부(유효 시작일·확장·서명) 또는 핸드셰이크 중 클라이언트 인증서가 실제로 안 나가는 경우. 수신기 인증서는 앱이 디버그 빌드가 아니라(`run-as: package not debuggable`) 꺼내서 AM01에서 같은 인증서로 붙어 보는 비교는 못 함. 다음 판에서 `atv log`에 보낸 클라이언트 인증서 subject·basicConstraints·notBefore와 핸드셰이크 중 서버가 요청한 CA 목록을 찍어 주면 가릴 수 있음.
 5. 정리 **됨**: `adb on`, 키보드 T_IME 그대로, SmartTube 재생 멈춤(AudioTrack idle). TV에 시험용 페어링 클라이언트 "AM01 atvtest", "AM01 atvtest2", "atvremote"(라이브러리)가 등록돼 있음.
    - 마지막 `info`: `ok sdk=30 adb=ready atv=needs-pair ime=off keys=adb version=1.6`
+## 1.7 시험 순서 (수신기만 1.7: 클라이언트 인증서 항상 보냄 + TLS 기록)
+0. `adb install -r apk/fliptv-receiver.apk`, 접근성 껐다 켜기, `info` version=1.7.
+1. `adb off` → `atv forget` → `atv pair` → screencap으로 코드 읽어 `atv code XXXXXX` → 30초 동안 `atv status`.
+2. ready면 keys=atv로 TV 홈 `key down`/`key up`/`key ok`/`key home`, 넷플릭스 이동·뒤로, 수신기 재시작 뒤 코드 없이 다시 붙는지.
+3. 결과와 상관없이 `atv log` 전체를 적기. 특히 `tls: TV asks for a client certificate …` 줄이 6466에서도 찍혔는지, issuers 목록, `sent our certificate` 값.
+   - 6466에서 그 줄이 찍히고 인증서를 보냈는데도 끊기면 → "TV가 자기 기기발 연결을 막음"으로 판정.
+   - 6466에서 그 줄이 아예 없으면(요청 전에 끊김) → 역시 TV 쪽 차단으로 판정. 같은 시각 TV logcat 적기.
+4. 정리: `adb on`, 키보드 T_IME 그대로, SmartTube 일시정지. 결과는 이 파일 맨 아래 "1.7 실측 결과"로 적고 main에 push.
