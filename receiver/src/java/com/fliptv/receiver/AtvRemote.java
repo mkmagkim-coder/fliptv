@@ -76,6 +76,7 @@ final class AtvRemote {
     static String why(Throwable e) { String m = e.getClass().getSimpleName() + ": " + e.getMessage(); Throwable c = e.getCause(); if (c != null && c != e) m += " / " + c.getClass().getSimpleName() + ": " + c.getMessage(); return m; }
 
     boolean ready() { return "ready".equals(state); }
+    private volatile long readyAt;   // the TV makes its virtual remote a moment after we connect
 
     // ------------------------------------------------------------------ public control
     /** Connects with the saved pairing, if there is one. */
@@ -108,6 +109,8 @@ final class AtvRemote {
     boolean key(int code) {
         SSLSocket s = link;
         if (s == null || !ready()) return false;
+        long wait = readyAt - System.currentTimeMillis();
+        if (wait > 0) try { Thread.sleep(wait); } catch (InterruptedException ignored) {}
         try {
             write(linkOut, new Pb().msg(10, new Pb().num(1, code).num(2, 3)).bytes());
             return true;
@@ -219,7 +222,8 @@ final class AtvRemote {
                         if (m.containsKey(1)) {          // remote_configure -> tell the TV who we are
                             write(linkOut, new Pb().msg(1, new Pb().num(1, 622).msg(2, new Pb()
                                     .str(1, "FlipTV").str(2, "FlipTV").num(3, 1).str(4, "1")
-                                    .str(5, "com.fliptv.receiver").str(6, "1.5"))).bytes());
+                                    .str(5, "com.fliptv.receiver").str(6, "1.6"))).bytes());
+                            if (!"ready".equals(state)) readyAt = System.currentTimeMillis() + 2000;
                             state = "ready";
                         } else if (m.containsKey(2)) {   // remote_set_active
                             write(linkOut, new Pb().msg(2, new Pb().num(1, 622)).bytes());
@@ -315,7 +319,7 @@ final class AtvRemote {
 
     private void ensureKeys() throws Exception {
         if (keyCache != null) return;
-        File kf = new File(store.dir(), "atv2.key"), cf = new File(store.dir(), "atv2.crt");
+        File kf = new File(store.dir(), "atv3.key"), cf = new File(store.dir(), "atv3.crt");
         if (!kf.exists() || !cf.exists()) {
             KeyPairGenerator g = KeyPairGenerator.getInstance("RSA");
             g.initialize(2048);
@@ -332,13 +336,15 @@ final class AtvRemote {
     /** A minimal X.509 v3 certificate, CN=FlipTV, signed with its own key (SHA-256 with RSA). */
     static byte[] selfSigned(KeyPair kp) throws Exception {
         byte[] sigAlg = seq(tlv(0x06, new byte[]{0x2A, (byte) 0x86, 0x48, (byte) 0x86, (byte) 0xF7, 0x0D, 0x01, 0x01, 0x0B}), new byte[]{0x05, 0x00});
-        // Same shape the open-source Android TV remote clients use: CN=atvremote, not a CA, valid from yesterday.
+        // Same shape as androidtvremote2, which the TCL TV accepts: self-signed, CA:TRUE, pathlen 0.
+        // The TV checks our certificate as a trust anchor on port 6466; a non-CA certificate is turned down there.
         byte[] name = seq(tlv(0x31, seq(tlv(0x06, new byte[]{0x55, 0x04, 0x03}), tlv(0x0C, "atvremote".getBytes("UTF-8")))));
         java.text.SimpleDateFormat utc = new java.text.SimpleDateFormat("yyMMddHHmmss'Z'", java.util.Locale.ROOT);
         utc.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
         String from = utc.format(new java.util.Date(System.currentTimeMillis() - 86400000L));
         byte[] validity = seq(tlv(0x17, from.getBytes("US-ASCII")), tlv(0x17, "491231235959Z".getBytes("US-ASCII")));
-        byte[] basic = seq(tlv(0x06, new byte[]{0x55, 0x1D, 0x13}), new byte[]{0x01, 0x01, (byte) 0xFF}, tlv(0x04, seq()));
+        byte[] basic = seq(tlv(0x06, new byte[]{0x55, 0x1D, 0x13}), new byte[]{0x01, 0x01, (byte) 0xFF},
+                tlv(0x04, seq(new byte[]{0x01, 0x01, (byte) 0xFF}, new byte[]{0x02, 0x01, 0x00})));
         byte[] extensions = tlv(0xA3, seq(basic));
         byte[] serial = tlv(0x02, new BigInteger(63, new SecureRandom()).add(BigInteger.ONE).toByteArray());
         byte[] version = tlv(0xA0, tlv(0x02, new byte[]{0x02}));

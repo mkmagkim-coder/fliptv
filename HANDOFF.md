@@ -101,3 +101,11 @@ TV 주소는 집 공유기 기준(지난번 192.168.0.118). 결과는 항목마�
   2. 접속 주소: 라이브러리는 LAN(192.168.0.13 → 192.168.0.118). 수신기는 TV 자신(127.0.0.1 / 192.168.0.118).
   3. 페어링 TLS 암호: 라이브러리 TLS_AES_256_GCM_SHA384, 수신기 TLS_AES_128_GCM_SHA256.
 - 남은 것: TV에 페어링된 클라이언트 "AM01 atvtest", "AM01 atvtest2" 두 개가 등록돼 있음(인증서는 `~/atvtest/work*/`). 정리: SmartTube 일시정지, 키보드 T_IME, KeyIme 비활성, 디버깅 켬. 마지막 `info`: `ok sdk=30 adb=ready atv=off ime=off keys=adb version=1.5`
+
+## 1.6 시험 순서 (수신기만 1.6, 인증서 CA:TRUE로 바꿈)
+0. `adb install -r apk/fliptv-receiver.apk`, 접근성 껐다 켜기, `info` version=1.6.
+1. `adb off` → `atv forget` → `atv pair` → screencap으로 코드 읽어 `atv code XXXXXX` → 30초 동안 `atv status`. ready면 `info` keys=atv.
+2. keys=atv로 TV 홈에서 `key down`/`key up`/`key ok`/`key home`/`key back`, 넷플릭스 이동·재생·뒤로, SmartTube 방향키·확인·뒤로. 캡처로 확인.
+3. 수신기 재시작(접근성 껐다 켜기) 뒤 코드 없이 `atv status` ready 되는지.
+4. 안 되면 `atv log` 전체와 같은 시각 TV logcat(AtvRemote·KeyStore·ssl) 적기.
+5. 정리: `adb on`(디버깅 시작 때처럼), 키보드 T_IME 그대로, SmartTube 일시정지. 결과는 이 파일 맨 아래 "1.6 실측 결과"로 적고 main에 push.
