@@ -134,6 +134,22 @@ public class Conn {
         sock = null; in = null; out = null;
     }
 
+    /** Quick check that a receiver answers at host. Returns its device name, or null. Blocking. */
+    public static String probe(String host) {
+        if (host == null || host.isEmpty()) return null;
+        Socket s = new Socket();
+        try {
+            s.connect(new InetSocketAddress(host, TCP_PORT), 1500);
+            s.setSoTimeout(2000);
+            OutputStream o = s.getOutputStream();
+            o.write("ping\n".getBytes("UTF-8")); o.flush();
+            String pong = new BufferedReader(new InputStreamReader(s.getInputStream(), "UTF-8")).readLine();
+            return pong != null && pong.startsWith("pong") ? (pong.length() > 5 ? pong.substring(5) : host) : null;
+        } catch (IOException e) {
+            return null;
+        } finally { try { s.close(); } catch (IOException ignored) {} }
+    }
+
     /** UDP broadcast "FLIPTV?" and collect replies for ~1.5 s. Returns "ip\tname" entries. Blocking. */
     public static List<String> discover() {
         List<String> found = new ArrayList<>();

@@ -3,11 +3,9 @@ package com.fliptv.remote;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
-import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
@@ -15,6 +13,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.speech.RecognizerIntent;
 import android.text.InputType;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
@@ -22,30 +21,57 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
-import android.widget.Button;
 import android.widget.EditText;
-import android.widget.GridLayout;
+import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 
+import static com.fliptv.remote.Ui.*;
+
+/**
+ * The remote: main screen (voice, D-pad / touchpad / keyboard, navigation, volume, apps),
+ * a connect screen that finds receivers on the same Wi-Fi by itself, and a voice sheet.
+ */
 public class MainActivity extends Activity implements Conn.Listener {
     static final int REQ_VOICE = 1;
-    static final String DEFAULT_MODEL = "claude-haiku-5-5";
-    static final int BG = Color.rgb(14, 20, 40), CARD = Color.rgb(30, 40, 72), ACCENT = Color.rgb(255, 193, 7);
+    static final String HAIKU = "claude-haiku-5-5", SONNET = "claude-sonnet-5-6", DEFAULT_MODEL = HAIKU;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private Conn conn;
     private SharedPreferences prefs;
-    private TextView status, log;
-    private LinearLayout appRow;
+    private volatile boolean connected, checking;
     private String appList = "";          // "label=pkg" lines for Claude
-    private volatile boolean agentBusy;
+
+    // main screen
+    private View dot;
+    private TextView chipText, caption;
+    private final TextView[] segs = new TextView[3];
+    private final View[] panels = new View[3];
+    private LinearLayout appRow;
+
+    // connect screen
+    private View connectView;
+    private TextView connectTitle, connectDesc, foundLabel, closeConnect;
+    private Radar radar;
+    private LinearLayout foundList;
+
+    // voice sheet
+    private View sheet;
+    private Bars bars;
+    private TextView heard, stopBtn;
+    private LinearLayout steps;
+    private final List<String> stepLines = new ArrayList<>();
+    private volatile ClaudeAgent agent;
+    private String lastSaid = "";
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -53,189 +79,319 @@ public class MainActivity extends Activity implements Conn.Listener {
         conn = new Conn(this);
         getWindow().setStatusBarColor(BG);
         getWindow().setNavigationBarColor(BG);
-        setContentView(buildUi());
-        String host = prefs.getString("host", "");
-        if (!host.isEmpty()) { conn.setHost(host); loadApps(); } else discover();
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(BG);
+        root.addView(buildMain());
+        connectView = buildConnect();
+        root.addView(connectView);
+        sheet = buildSheet();
+        root.addView(sheet);
+        connectView.setVisibility(View.GONE);
+        sheet.setVisibility(View.GONE);
+        setContentView(root);
     }
 
-    // ------------------------------------------------------------------ UI
+    @Override protected void onResume() {
+        super.onResume();
+        ensureConnected();
+    }
+
+    // ================================================================== helpers
     private int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density); }
 
-    private View buildUi() {
-        ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(BG);
-        scroll.setFillViewport(true);
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(dp(14), dp(12), dp(14), dp(20));
-        scroll.addView(col);
-
-        // status row
-        LinearLayout top = row();
-        status = new TextView(this);
-        status.setTextColor(Color.rgb(200, 210, 240));
-        status.setTextSize(13);
-        status.setText("연결 준비 중…");
-        top.addView(status, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        top.addView(small("찾기", new View.OnClickListener() { public void onClick(View v) { discover(); } }));
-        top.addView(small("설정", new View.OnClickListener() { public void onClick(View v) { settings(); } }));
-        col.addView(top);
-
-        // voice
-        Button mic = bigButton("🎤  말로 조작하기", ACCENT, Color.BLACK);
-        mic.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { haptic(v); listen(); } });
-        col.addView(mic, lp(-1, 64, 10));
-        log = new TextView(this);
-        log.setTextColor(Color.rgb(170, 185, 225));
-        log.setTextSize(13);
-        log.setPadding(dp(4), dp(6), dp(4), dp(2));
-        log.setText("예: \"유튜브에서 침착맨 최신 영상 틀어\", \"볼륨 3칸 올려\"");
-        col.addView(log);
-
-        // d-pad
-        GridLayout pad = new GridLayout(this);
-        pad.setColumnCount(3);
-        pad.setRowCount(3);
-        String[][] cells = {{"", "▲", ""}, {"◀", "OK", "▶"}, {"", "▼", ""}};
-        String[][] cmds = {{null, "key up", null}, {"key left", "key ok", "key right"}, {null, "key down", null}};
-        int cell = dp(76);
-        for (int r = 0; r < 3; r++) for (int c = 0; c < 3; c++) {
-            View v;
-            if (cmds[r][c] == null) v = new View(this);
-            else {
-                Button btn = keyButton(cells[r][c], cmds[r][c], true);
-                if (r == 1 && c == 1) round(btn, ACCENT, 38); else round(btn, CARD, 38);
-                if (r == 1 && c == 1) btn.setTextColor(Color.BLACK);
-                v = btn;
-            }
-            GridLayout.LayoutParams g = new GridLayout.LayoutParams(GridLayout.spec(r), GridLayout.spec(c));
-            g.width = cell; g.height = cell; g.setMargins(dp(3), dp(3), dp(3), dp(3));
-            pad.addView(v, g);
-        }
-        LinearLayout padWrap = row();
-        padWrap.setGravity(Gravity.CENTER);
-        padWrap.addView(pad);
-        col.addView(padWrap, lp(-1, -2, 14));
-
-        LinearLayout nav = row();
-        nav.addView(keyButton("↩ 뒤로", "key back", false), weight());
-        nav.addView(keyButton("⌂ 홈", "key home", false), weight());
-        nav.addView(keyButton("▤ 최근 앱", "key recents", false), weight());
-        col.addView(nav, lp(-1, 52, 10));
-
-        LinearLayout media = row();
-        media.addView(keyButton("🔉", "vol down", true), weight());
-        media.addView(keyButton("🔊", "vol up", true), weight());
-        media.addView(keyButton("🔇", "vol mute", false), weight());
-        media.addView(keyButton("⏪", "media rew", false), weight());
-        media.addView(keyButton("⏯", "media playpause", false), weight());
-        media.addView(keyButton("⏩", "media ff", false), weight());
-        col.addView(media, lp(-1, 52, 6));
-
-        // touchpad
-        TextView padLabel = label("터치패드: 밀어서 커서 이동 · 톡 눌러 클릭 · 길게 눌러 길게 클릭 · 두 손가락으로 스크롤");
-        col.addView(padLabel, lp(-1, -2, 14));
-        Touchpad tp = new Touchpad(this, conn);
-        round(tp, CARD, 18);
-        col.addView(tp, lp(-1, 210, 4));
-        LinearLayout swipes = row();
-        swipes.addView(keyButton("화면 ⇧", "swipe up", false), weight());
-        swipes.addView(keyButton("화면 ⇩", "swipe down", false), weight());
-        swipes.addView(keyButton("커서 가운데", "cursor", false), weight());
-        col.addView(swipes, lp(-1, 48, 6));
-
-        // keyboard
-        col.addView(label("글자 입력 (TV에서 입력칸을 먼저 고르세요)"), lp(-1, -2, 14));
-        LinearLayout kb = row();
-        final EditText input = new EditText(this);
-        input.setSingleLine(true);
-        input.setTextColor(Color.WHITE);
-        input.setHintTextColor(Color.rgb(120, 130, 170));
-        input.setHint("보낼 글자");
-        input.setImeOptions(EditorInfo.IME_ACTION_SEND);
-        input.setOnEditorActionListener(new TextView.OnEditorActionListener() {
-            public boolean onEditorAction(TextView v, int id, KeyEvent e) {
-                sendText(input, true); return true;
-            }});
-        kb.addView(input, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        kb.addView(small("보내기", new View.OnClickListener() { public void onClick(View v) { sendText(input, false); } }));
-        kb.addView(small("⌫", new View.OnClickListener() { public void onClick(View v) { haptic(v); conn.send("backspace"); } }));
-        kb.addView(small("⏎", new View.OnClickListener() { public void onClick(View v) { haptic(v); conn.send("enter"); } }));
-        col.addView(kb);
-
-        // apps
-        col.addView(label("앱 바로가기"), lp(-1, -2, 14));
-        HorizontalScrollView hs = new HorizontalScrollView(this);
-        appRow = row();
-        hs.addView(appRow);
-        col.addView(hs, lp(-1, 52, 4));
-        return scroll;
+    private GradientDrawable shape(int color, float radiusDp) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color); g.setCornerRadius(dp(radiusDp));
+        return g;
     }
 
-    private LinearLayout row() { LinearLayout l = new LinearLayout(this); l.setOrientation(LinearLayout.HORIZONTAL); l.setGravity(Gravity.CENTER_VERTICAL); return l; }
-    private LinearLayout.LayoutParams weight() { LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -1, 1); p.setMargins(dp(3), 0, dp(3), 0); return p; }
-    private LinearLayout.LayoutParams lp(int w, int hDp, int topDp) {
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(w, hDp < 0 ? hDp : dp(hDp));
-        p.topMargin = dp(topDp); return p;
+    private TextView text(String s, float sp, int color, boolean bold) {
+        TextView t = new TextView(this);
+        t.setText(s); t.setTextSize(sp); t.setTextColor(color);
+        if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
+        return t;
     }
 
-    private TextView label(String t) {
-        TextView v = new TextView(this);
-        v.setText(t); v.setTextColor(Color.rgb(150, 165, 205)); v.setTextSize(12);
-        return v;
+    private GradientDrawable gap(int gapDp) {
+        GradientDrawable g = new GradientDrawable();
+        g.setSize(dp(gapDp), dp(gapDp)); g.setColor(0);
+        return g;
     }
 
-    private void round(View v, int color, int radiusDp) {
-        GradientDrawable d = new GradientDrawable();
-        d.setColor(color); d.setCornerRadius(dp(radiusDp));
-        v.setBackground(d);
+    private LinearLayout row(int gapDp) {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.HORIZONTAL);
+        l.setGravity(Gravity.CENTER_VERTICAL);
+        if (gapDp > 0) { l.setDividerDrawable(gap(gapDp)); l.setShowDividers(LinearLayout.SHOW_DIVIDER_MIDDLE); }
+        return l;
     }
 
-    private Button bigButton(String t, int bg, int fg) {
-        Button b = new Button(this);
-        b.setText(t); b.setTextSize(18); b.setAllCaps(false); b.setTextColor(fg);
-        b.setTypeface(Typeface.DEFAULT_BOLD);
-        round(b, bg, 16);
-        return b;
+    private LinearLayout col(int gapDp) {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        if (gapDp > 0) { l.setDividerDrawable(gap(gapDp)); l.setShowDividers(LinearLayout.SHOW_DIVIDER_MIDDLE); }
+        return l;
     }
 
-    private Button small(String t, View.OnClickListener l) {
-        Button b = new Button(this);
-        b.setText(t); b.setAllCaps(false); b.setTextSize(14); b.setTextColor(Color.WHITE);
-        b.setMinWidth(0); b.setMinimumWidth(0); b.setPadding(dp(12), 0, dp(12), 0);
-        round(b, CARD, 12);
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(42));
-        p.leftMargin = dp(6);
-        b.setLayoutParams(p);
-        b.setOnClickListener(l);
-        return b;
-    }
+    private LinearLayout.LayoutParams lp(int w, int h) { return new LinearLayout.LayoutParams(w, h); }
+    private LinearLayout.LayoutParams weighted(int hDp) { return new LinearLayout.LayoutParams(0, dp(hDp), 1); }
 
-    /** A button that sends a command; with repeat=true it repeats while held. */
-    private Button keyButton(String t, final String cmd, final boolean repeat) {
-        final Button b = new Button(this);
-        b.setText(t); b.setAllCaps(false); b.setTextSize(t.length() <= 2 ? 22 : 14); b.setTextColor(Color.WHITE);
-        b.setMinWidth(0); b.setMinimumWidth(0); b.setPadding(0, 0, 0, 0);
-        round(b, CARD, 12);
-        b.setOnTouchListener(new View.OnTouchListener() {
+    private void haptic(View v) { v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY); }
+
+    /** Sends cmd on press (and repeats while held when repeat is true); dims the view while pressed. */
+    private void press(final View v, final String cmd, final boolean repeat) {
+        v.setClickable(true);
+        v.setFocusable(true);
+        final boolean[] touched = {false};
+        v.setOnTouchListener(new View.OnTouchListener() {
             final Runnable rep = new Runnable() { public void run() { conn.send(cmd); ui.postDelayed(this, 110); } };
-            public boolean onTouch(View v, MotionEvent e) {
+            public boolean onTouch(View view, MotionEvent e) {
                 switch (e.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN:
-                        v.setPressed(true); haptic(v); conn.send(cmd);
+                        view.setAlpha(0.6f); haptic(view); conn.send(cmd); touched[0] = true;
                         if (repeat) ui.postDelayed(rep, 450);
                         return true;
                     case MotionEvent.ACTION_UP: case MotionEvent.ACTION_CANCEL:
-                        v.setPressed(false); ui.removeCallbacks(rep);
+                        view.setAlpha(1f); ui.removeCallbacks(rep);
+                        if (e.getActionMasked() == MotionEvent.ACTION_UP) view.performClick();
                         return true;
                 }
                 return true;
             }
         });
+        // a click without a touch (screen reader, keyboard) sends once
+        v.setOnClickListener(new View.OnClickListener() { public void onClick(View x) {
+            if (touched[0]) { touched[0] = false; return; }
+            conn.send(cmd);
+        }});
+    }
+
+    private void tap(View v, final Runnable r) {
+        v.setClickable(true);
+        v.setFocusable(true);
+        v.setOnClickListener(new View.OnClickListener() { public void onClick(View x) { haptic(x); r.run(); } });
+    }
+
+    /** Rounded button holding an optional icon and label. */
+    private LinearLayout button(String icon, String label, int bg, int fg, float radius, float textSp) {
+        LinearLayout b = row(6);
+        b.setGravity(Gravity.CENTER);
+        b.setBackground(shape(bg, radius));
+        if (icon != null) b.addView(new Icon(this, icon, fg == INK ? INK : ICON), lp(dp(20), dp(20)));
+        if (label != null) {
+            TextView t = text(label, textSp, fg, fg == INK);
+            t.setSingleLine(true); t.setEllipsize(TextUtils.TruncateAt.END);
+            b.addView(t);
+            b.setContentDescription(label);
+        }
         return b;
     }
 
-    private void haptic(View v) { v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY); }
+    private View iconButton(String icon, String desc, int bg, float radius, int sizeDp) {
+        FrameLayout f = new FrameLayout(this);
+        f.setBackground(shape(bg, radius));
+        f.setContentDescription(desc);
+        f.addView(new Icon(this, icon, TEXT), new FrameLayout.LayoutParams(dp(sizeDp), dp(sizeDp), Gravity.CENTER));
+        return f;
+    }
+
+    // ================================================================== main screen
+    private View buildMain() {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        LinearLayout c = col(16);
+        c.setPadding(dp(20), dp(20), dp(20), dp(24));
+        scroll.addView(c);
+
+        // top bar: device chip + settings
+        LinearLayout top = row(12);
+        LinearLayout chip = row(8);
+        chip.setPadding(dp(14), 0, dp(12), 0);
+        chip.setBackground(shape(CARD, 20));
+        dot = new View(this);
+        dot.setBackground(shape(SUB, 4));
+        chip.addView(dot, lp(dp(8), dp(8)));
+        chipText = text("연결 준비 중", 14, TEXT, false);
+        chipText.setSingleLine(true); chipText.setEllipsize(TextUtils.TruncateAt.END);
+        chip.addView(chipText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        chip.addView(new Icon(this, "chevron", SUB), lp(dp(14), dp(14)));
+        tap(chip, new Runnable() { public void run() { openConnect(false); } });
+        top.addView(chip, new LinearLayout.LayoutParams(0, dp(40), 1));
+        View gear = iconButton("gear", "설정", CARD, 22, 20);
+        tap(gear, new Runnable() { public void run() { settings(); } });
+        top.addView(gear, lp(dp(44), dp(44)));
+        c.addView(top, lp(-1, dp(44)));
+
+        // voice
+        LinearLayout voice = col(8);
+        LinearLayout mic = button("mic", "말로 조작하기", ACCENT, INK, 32, 18);
+        tap(mic, new Runnable() { public void run() { listen(); } });
+        voice.addView(mic, lp(-1, dp(64)));
+        caption = text("예: \"유튜브에서 침착맨 삼국지 틀어줘\", \"볼륨 3칸 올려\"", 13, SUB, false);
+        caption.setGravity(Gravity.CENTER);
+        caption.setPadding(dp(8), 0, dp(8), 0);
+        voice.addView(caption, lp(-1, -2));
+        c.addView(voice, lp(-1, -2));
+
+        // mode switch
+        LinearLayout seg = row(4);
+        seg.setPadding(dp(4), dp(4), dp(4), dp(4));
+        seg.setBackground(shape(CARD, 22));
+        String[] names = {"방향키", "터치패드", "글자 입력"};
+        for (int i = 0; i < 3; i++) {
+            final int k = i;
+            TextView t = text(names[i], 14, SUB, false);
+            t.setGravity(Gravity.CENTER);
+            tap(t, new Runnable() { public void run() { mode(k); } });
+            segs[i] = t;
+            seg.addView(t, new LinearLayout.LayoutParams(0, -1, 1));
+        }
+        c.addView(seg, lp(-1, dp(44)));
+
+        FrameLayout area = new FrameLayout(this);
+        panels[0] = buildDpad();
+        panels[1] = buildTouch();
+        panels[2] = buildKeyboard();
+        for (View p : panels) area.addView(p, new FrameLayout.LayoutParams(-1, -2));
+        c.addView(area, lp(-1, -2));
+
+        // back / home / recents
+        LinearLayout nav = row(10);
+        String[][] navs = {{"back", "뒤로", "key back"}, {"home", "홈", "key home"}, {"recents", "최근 앱", "key recents"}};
+        for (String[] n : navs) {
+            LinearLayout bt = button(n[0], n[1], CARD, TEXT, 16, 14);
+            press(bt, n[2], false);
+            nav.addView(bt, weighted(52));
+        }
+        c.addView(nav, lp(-1, dp(52)));
+
+        // volume + mute + play
+        LinearLayout media = row(10);
+        LinearLayout vol = row(0);
+        vol.setBackground(shape(CARD, 16));
+        TextView minus = text("−", 24, TEXT, false); minus.setGravity(Gravity.CENTER); minus.setContentDescription("볼륨 내리기");
+        press(minus, "vol down", true);
+        TextView vl = text("볼륨", 13, SUB, false); vl.setGravity(Gravity.CENTER);
+        TextView plus = text("+", 24, TEXT, false); plus.setGravity(Gravity.CENTER); plus.setContentDescription("볼륨 올리기");
+        press(plus, "vol up", true);
+        vol.addView(minus, lp(dp(56), -1));
+        vol.addView(vl, new LinearLayout.LayoutParams(0, -1, 1));
+        vol.addView(plus, lp(dp(56), -1));
+        media.addView(vol, weighted(52));
+        View mute = iconButton("mute", "음소거", CARD, 16, 20);
+        press(mute, "vol mute", false);
+        media.addView(mute, lp(dp(52), dp(52)));
+        View play = iconButton("play", "재생 또는 일시정지", CARD, 16, 20);
+        press(play, "media playpause", false);
+        media.addView(play, lp(dp(52), dp(52)));
+        c.addView(media, lp(-1, dp(52)));
+
+        // apps
+        LinearLayout apps = col(8);
+        TextView al = text("바로 열기", 12, SUB, false);
+        al.setPadding(dp(4), 0, 0, 0);
+        apps.addView(al);
+        HorizontalScrollView hs = new HorizontalScrollView(this);
+        hs.setHorizontalScrollBarEnabled(false);
+        appRow = row(10);
+        hs.addView(appRow);
+        apps.addView(hs, lp(-1, dp(56)));
+        c.addView(apps, lp(-1, -2));
+
+        mode(prefs.getInt("mode", 0));
+        return scroll;
+    }
+
+    private void mode(int k) {
+        for (int i = 0; i < 3; i++) {
+            boolean on = i == k;
+            segs[i].setBackground(on ? shape(CARD2, 18) : null);
+            segs[i].setTextColor(on ? 0xFFFFFFFF : SUB);
+            segs[i].setTypeface(on ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+            segs[i].setSelected(on);
+            panels[i].setVisibility(on ? View.VISIBLE : View.GONE);
+        }
+        prefs.edit().putInt("mode", k).apply();
+    }
+
+    private View buildDpad() {
+        FrameLayout wrap = new FrameLayout(this);
+        FrameLayout ring = new FrameLayout(this);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.OVAL); bg.setColor(CARD); bg.setStroke(dp(1), LINE);
+        ring.setBackground(bg);
+        String[][] arrows = {{"up", "위", "key up"}, {"down", "아래", "key down"}, {"left", "왼쪽", "key left"}, {"right", "오른쪽", "key right"}};
+        int[][] pos = {{88, 6}, {88, 170}, {6, 88}, {170, 88}};
+        for (int i = 0; i < 4; i++) {
+            FrameLayout a = new FrameLayout(this);
+            a.setContentDescription(arrows[i][1]);
+            a.addView(new Icon(this, arrows[i][0], TEXT), new FrameLayout.LayoutParams(dp(26), dp(26), Gravity.CENTER));
+            press(a, arrows[i][2], true);
+            FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(dp(60), dp(60));
+            p.leftMargin = dp(pos[i][0]); p.topMargin = dp(pos[i][1]);
+            ring.addView(a, p);
+        }
+        TextView ok = text("확인", 18, 0xFFFFFFFF, true);
+        ok.setGravity(Gravity.CENTER);
+        GradientDrawable okBg = new GradientDrawable();
+        okBg.setShape(GradientDrawable.OVAL); okBg.setColor(CARD2); okBg.setStroke(dp(3), ACCENT);
+        ok.setBackground(okBg);
+        press(ok, "key ok", false);
+        FrameLayout.LayoutParams op = new FrameLayout.LayoutParams(dp(96), dp(96));
+        op.leftMargin = dp(70); op.topMargin = dp(70);
+        ring.addView(ok, op);
+        wrap.addView(ring, new FrameLayout.LayoutParams(dp(236), dp(236), Gravity.CENTER_HORIZONTAL));
+        return wrap;
+    }
+
+    private View buildTouch() {
+        LinearLayout c = col(10);
+        Touchpad tp = new Touchpad(this, conn);
+        tp.setBackground(shape(CARD, 22));
+        tp.setContentDescription("터치패드: 밀어서 커서 이동, 톡 눌러 클릭, 두 손가락으로 스크롤");
+        c.addView(tp, lp(-1, dp(186)));
+        LinearLayout r = row(10);
+        String[][] bs = {{"화면 위로", "swipe up"}, {"화면 아래로", "swipe down"}, {"커서 가운데", "cursor"}};
+        for (String[] b : bs) {
+            LinearLayout bt = button(null, b[0], CARD, TEXT, 16, 13);
+            press(bt, b[1], false);
+            r.addView(bt, weighted(40));
+        }
+        c.addView(r, lp(-1, dp(40)));
+        return c;
+    }
+
+    private View buildKeyboard() {
+        LinearLayout c = col(10);
+        TextView hint = text("TV에서 입력칸을 먼저 고른 뒤 글자를 보내세요", 13, SUB, false);
+        hint.setPadding(dp(4), dp(4), 0, 0);
+        c.addView(hint);
+        final EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setTextColor(TEXT);
+        input.setHintTextColor(SUB);
+        input.setHint("보낼 글자");
+        input.setTextSize(16);
+        input.setPadding(dp(16), 0, dp(16), 0);
+        input.setBackground(shape(CARD, 16));
+        input.setImeOptions(EditorInfo.IME_ACTION_SEND);
+        input.setOnEditorActionListener(new TextView.OnEditorActionListener() {
+            public boolean onEditorAction(TextView v, int id, KeyEvent e) { sendText(input, true); return true; }
+        });
+        c.addView(input, lp(-1, dp(56)));
+        LinearLayout r = row(10);
+        LinearLayout send = button(null, "보내기", ACCENT, INK, 16, 14);
+        tap(send, new Runnable() { public void run() { sendText(input, false); } });
+        r.addView(send, weighted(48));
+        LinearLayout bs = button(null, "한 글자 지우기", CARD, TEXT, 16, 14);
+        press(bs, "backspace", true);
+        r.addView(bs, weighted(48));
+        LinearLayout en = button(null, "엔터", CARD, TEXT, 16, 14);
+        press(en, "enter", false);
+        r.addView(en, weighted(48));
+        c.addView(r, lp(-1, dp(48)));
+        return c;
+    }
 
     private void sendText(EditText input, boolean submit) {
         String s = input.getText().toString();
@@ -245,39 +401,225 @@ public class MainActivity extends Activity implements Conn.Listener {
         input.setText("");
     }
 
-    // ------------------------------------------------------------------ connection
-    @Override public void onStatus(final boolean connected, final String text) {
-        ui.post(new Runnable() { public void run() {
-            status.setText((connected ? "● " : "○ ") + text);
-            status.setTextColor(connected ? Color.rgb(120, 230, 160) : Color.rgb(240, 180, 120));
-        }});
+    // ================================================================== connect screen
+    private View buildConnect() {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(BG);
+        scroll.setFillViewport(true);
+        scroll.setClickable(true);
+        LinearLayout c = col(20);
+        c.setPadding(dp(20), dp(28), dp(20), dp(24));
+        scroll.addView(c);
+
+        LinearLayout head = col(6);
+        connectTitle = text("같은 와이파이에서 찾는 중", 24, TEXT, true);
+        head.addView(connectTitle);
+        connectDesc = text("", 14, SUB, false);
+        connectDesc.setLineSpacing(0, 1.3f);
+        head.addView(connectDesc);
+        c.addView(head);
+
+        radar = new Radar(this);
+        c.addView(radar, lp(-1, dp(220)));
+
+        LinearLayout list = col(10);
+        foundLabel = text("", 12, SUB, false);
+        foundLabel.setPadding(dp(4), 0, 0, 0);
+        list.addView(foundLabel);
+        foundList = col(10);
+        list.addView(foundList, lp(-1, -2));
+        c.addView(list, lp(-1, -2));
+
+        c.addView(new View(this), new LinearLayout.LayoutParams(-1, 0, 1));
+
+        LinearLayout foot = col(12);
+        foot.setGravity(Gravity.CENTER_HORIZONTAL);
+        TextView tip = text("안 보이면 TV에서 플립TV 수신기를 한 번 열어 주세요. 폰과 TV가 같은 와이파이여야 해요.", 13, SUB, false);
+        tip.setGravity(Gravity.CENTER);
+        foot.addView(tip, lp(-1, -2));
+        LinearLayout again = button(null, "다시 찾기", BG, TEXT, 24, 14);
+        GradientDrawable ob = shape(BG, 24); ob.setStroke(dp(1), CARD2); again.setBackground(ob);
+        tap(again, new Runnable() { public void run() { discover(false); } });
+        foot.addView(again, lp(-1, dp(48)));
+        LinearLayout links = row(24);
+        links.setGravity(Gravity.CENTER);
+        TextView manual = text("주소 직접 넣기", 13, ACCENT, false);
+        manual.setPadding(dp(8), dp(12), dp(8), dp(12));
+        tap(manual, new Runnable() { public void run() { manualAddress(); } });
+        links.addView(manual);
+        closeConnect = text("닫기", 13, ACCENT, false);
+        closeConnect.setPadding(dp(8), dp(12), dp(8), dp(12));
+        tap(closeConnect, new Runnable() { public void run() { hideConnect(); } });
+        links.addView(closeConnect);
+        foot.addView(links);
+        c.addView(foot, lp(-1, -2));
+        return scroll;
     }
 
-    private void discover() {
-        onStatus(false, "같은 와이파이에서 찾는 중…");
+    /** Try the remembered receiver; if it doesn't answer, open the connect screen and search the Wi-Fi. */
+    private void ensureConnected() {
+        if (checking || connectView.getVisibility() == View.VISIBLE) return;
+        checking = true;
+        final String host = prefs.getString("host", "");
         new Thread(new Runnable() { public void run() {
-            final List<String> found = Conn.discover();
+            final String name = Conn.probe(host);
             ui.post(new Runnable() { public void run() {
-                if (found.isEmpty()) { onStatus(false, "못 찾았어요. 설정에서 주소를 직접 넣어 주세요"); return; }
-                if (found.size() == 1) { useHost(found.get(0).split("\t")[0]); return; }
-                final String[] items = new String[found.size()];
-                for (int i = 0; i < items.length; i++) { String[] p = found.get(i).split("\t"); items[i] = p[1] + "  " + p[0]; }
-                new AlertDialog.Builder(MainActivity.this).setTitle("수신기 고르기")
-                        .setItems(items, new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) {
-                            useHost(found.get(w).split("\t")[0]); }}).show();
+                checking = false;
+                if (name != null) {
+                    if (!host.equals(conn.host()) || !connected) useHost(host, name);
+                } else {
+                    connected = false;
+                    setChip(false, host.isEmpty() ? "수신기 찾는 중" : friendly(prefs.getString("name", host)) + " · 찾는 중");
+                    openConnect(true);
+                }
             }});
         }}).start();
     }
 
-    private void useHost(String h) {
-        prefs.edit().putString("host", h).apply();
+    private void openConnect(boolean auto) {
+        connectView.setVisibility(View.VISIBLE);
+        closeConnect.setVisibility(connected ? View.VISIBLE : View.GONE);
+        discover(auto);
+    }
+
+    private void hideConnect() {
+        radar.stop();
+        connectView.setVisibility(View.GONE);
+    }
+
+    /** auto=true connects by itself when the last receiver used is found, or when only one is found. */
+    private void discover(final boolean auto) {
+        connectTitle.setText("같은 와이파이에서 찾는 중");
+        connectDesc.setText("수신기가 깔린 TV와 플립5를 자동으로 찾아요. 하나면 바로 연결하고, 마지막에 쓴 기기를 기억해요.");
+        foundLabel.setText("");
+        foundList.removeAllViews();
+        radar.start();
+        new Thread(new Runnable() { public void run() {
+            final List<String> found = Conn.discover();
+            ui.post(new Runnable() { public void run() { showFound(found, auto); }});
+        }}).start();
+    }
+
+    private void showFound(List<String> found, boolean auto) {
+        radar.stop();
+        String lastHost = prefs.getString("host", ""), lastName = prefs.getString("name", "");
+        if (found.isEmpty()) {
+            connectTitle.setText("수신기를 못 찾았어요");
+            connectDesc.setText("TV에서 플립TV 수신기가 켜져 있는지, 폰과 TV가 같은 와이파이인지 봐 주세요. 그래도 안 되면 주소를 직접 넣을 수 있어요.");
+            return;
+        }
+        String[] pick = null;
+        for (String f : found) {
+            String[] p = f.split("\t", 2);
+            if (p[0].equals(lastHost) || (!lastName.isEmpty() && p.length > 1 && p[1].equals(lastName))) { pick = p; break; }
+        }
+        if (pick == null && found.size() == 1) pick = found.get(0).split("\t", 2);
+        if (!auto) pick = null;
+        connectTitle.setText(found.size() == 1 ? "수신기를 찾았어요" : "연결할 기기를 골라 주세요");
+        connectDesc.setText(auto && pick != null ? "바로 연결할게요." : "연결할 기기의 연결 버튼을 눌러 주세요.");
+        foundLabel.setText("찾은 기기 " + found.size() + "대");
+        for (String f : found) {
+            String[] p = f.split("\t", 2);
+            String name = p.length > 1 && !p[1].isEmpty() ? p[1] : p[0];
+            boolean last = p[0].equals(lastHost) || name.equals(lastName);
+            foundList.addView(deviceRow(p[0], name, last, pick != null && pick[0].equals(p[0])));
+        }
+        if (pick != null) useHost(pick[0], pick.length > 1 && !pick[1].isEmpty() ? pick[1] : pick[0]);
+    }
+
+    private View deviceRow(final String ip, final String name, boolean last, boolean connecting) {
+        LinearLayout r = row(14);
+        r.setPadding(dp(16), dp(14), dp(16), dp(14));
+        GradientDrawable bg = shape(CARD, 18);
+        if (last) bg.setStroke(dp(2), ACCENT);
+        r.setBackground(bg);
+        FrameLayout ic = new FrameLayout(this);
+        ic.setBackground(shape(CARD2, 12));
+        ic.addView(new Icon(this, isPhone(name) ? "phone" : "tv", TEXT), new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
+        r.addView(ic, lp(dp(44), dp(44)));
+        LinearLayout t = col(2);
+        TextView n = text(friendly(name), 16, TEXT, true);
+        n.setSingleLine(true); n.setEllipsize(TextUtils.TruncateAt.END);
+        t.addView(n);
+        TextView s = text(name + (last ? " · 마지막에 쓴 기기" : ""), 12, SUB, false);
+        s.setSingleLine(true); s.setEllipsize(TextUtils.TruncateAt.END);
+        t.addView(s);
+        r.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
+        final LinearLayout go = button(null, connecting ? "연결 중…" : "연결", last ? ACCENT : CARD2, last ? INK : TEXT, 22, 14);
+        go.setPadding(dp(16), 0, dp(16), 0);
+        tap(go, new Runnable() { public void run() {
+            ((TextView) go.getChildAt(0)).setText("연결 중…");
+            useHost(ip, name);
+        }});
+        r.addView(go, lp(-2, dp(44)));
+        return r;
+    }
+
+    private void manualAddress() {
+        final EditText e = new EditText(this);
+        e.setSingleLine(true);
+        e.setHint("예: 192.168.0.10");
+        e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        e.setText(prefs.getString("host", ""));
+        LinearLayout box = col(0);
+        box.setPadding(dp(20), dp(8), dp(20), 0);
+        box.addView(e);
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert).setTitle("수신기 주소").setView(box)
+                .setPositiveButton("연결", new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) {
+                    String h = e.getText().toString().trim();
+                    if (!h.isEmpty()) useHost(h, h);
+                }})
+                .setNegativeButton("취소", null).show();
+    }
+
+    private void useHost(String h, String name) {
+        prefs.edit().putString("host", h).putString("name", name).apply();
+        setChip(false, friendly(name) + " · 연결 중");
         conn.setHost(h);
         loadApps();
     }
 
-    static final List<String> FAVORITES = Arrays.asList("com.google.android.youtube", "com.netflix.mediaclient",
-            "com.coupang.mobile.play", "net.cj.cjhv.gs.tving", "kr.co.captv.pooqV2", "com.disney.disneyplus",
-            "com.google.android.apps.youtube.music", "com.android.chrome", "com.sec.android.app.sbrowser", "com.android.settings");
+    @Override public void onStatus(final boolean ok, final String text) {
+        ui.post(new Runnable() { public void run() {
+            connected = ok;
+            String name = friendly(prefs.getString("name", prefs.getString("host", "")));
+            if (ok) {
+                setChip(true, name + " · 연결됨");
+                if (connectView.getVisibility() == View.VISIBLE) hideConnect();
+            } else if (text.startsWith("연결 끊김")) {
+                setChip(false, name + " · 다시 연결 중");
+            } else {
+                setChip(false, name + " · 연결 안 됨");
+                if (connectView.getVisibility() == View.VISIBLE && text.startsWith("연결 실패"))
+                    connectDesc.setText(name + "에 연결하지 못했어요. TV에서 수신기가 켜져 있는지 봐 주세요.");
+            }
+        }});
+    }
+
+    private void setChip(boolean ok, String s) {
+        chipText.setText(s);
+        dot.setBackground(shape(ok ? GREEN : WARN, 4));
+    }
+
+    /** Receivers report "MANUFACTURER MODEL"; show something a person recognises. */
+    static String friendly(String name) {
+        if (name == null || name.isEmpty()) return "수신기";
+        String n = name.toLowerCase(Locale.ROOT);
+        if (n.contains("sm-f73") || n.contains("sm-f74")) return "플립 셋톱박스";
+        if (isPhone(name) || n.matches("^[0-9.]+$")) return name;
+        String maker = name.split(" ")[0];
+        return maker.isEmpty() ? "TV" : maker.substring(0, 1).toUpperCase(Locale.ROOT) + maker.substring(1) + " TV";
+    }
+
+    static boolean isPhone(String name) {
+        String n = name == null ? "" : name.toLowerCase(Locale.ROOT);
+        return n.startsWith("samsung sm-") || n.contains("pixel") || n.contains("galaxy");
+    }
+
+    static final List<String> FAVORITES = Arrays.asList("com.google.android.youtube", "com.liskovsoft.smarttubetv.beta",
+            "com.google.android.youtube.tv", "com.netflix.mediaclient", "com.netflix.ninja", "net.cj.cjhv.gs.tving",
+            "com.coupang.mobile.play", "kr.co.captv.pooqV2", "com.disney.disneyplus",
+            "com.google.android.apps.youtube.music", "com.android.chrome", "com.android.settings");
 
     private void loadApps() {
         new Thread(new Runnable() { public void run() {
@@ -300,53 +642,161 @@ public class MainActivity extends Activity implements Conn.Listener {
             ui.post(new Runnable() { public void run() {
                 appRow.removeAllViews();
                 for (final String[] a : apps) {
-                    appRow.addView(small(a[0], new View.OnClickListener() { public void onClick(View v) {
-                        haptic(v); conn.send("launch " + a[1]); } }));
+                    LinearLayout t = button(null, a[0], CARD, TEXT, 16, 13);
+                    t.setPadding(dp(12), 0, dp(12), 0);
+                    t.setMinimumWidth(dp(80));
+                    tap(t, new Runnable() { public void run() { conn.send("launch " + a[1]); } });
+                    appRow.addView(t, lp(-2, dp(56)));
                 }
             }});
         }}).start();
     }
 
-    // ------------------------------------------------------------------ settings
+    // ================================================================== voice sheet
+    private View buildSheet() {
+        FrameLayout dim = new FrameLayout(this);
+        dim.setBackgroundColor(0x99000000);
+        dim.setClickable(true);
+        LinearLayout c = col(22);
+        c.setPadding(dp(24), dp(28), dp(24), dp(28));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(CARD);
+        float r = dp(28);
+        bg.setCornerRadii(new float[]{r, r, r, r, 0, 0, 0, 0});
+        c.setBackground(bg);
+        c.setClickable(true);
+
+        bars = new Bars(this);
+        c.addView(bars, lp(-1, dp(56)));
+        LinearLayout h = col(6);
+        TextView hl = text("들은 말", 13, SUB, false);
+        hl.setGravity(Gravity.CENTER);
+        h.addView(hl, lp(-1, -2));
+        heard = text("", 22, TEXT, true);
+        heard.setGravity(Gravity.CENTER);
+        heard.setLineSpacing(0, 1.2f);
+        h.addView(heard, lp(-1, -2));
+        c.addView(h);
+        steps = col(10);
+        steps.setPadding(dp(16), dp(16), dp(16), dp(16));
+        steps.setBackground(shape(BG, 18));
+        c.addView(steps, lp(-1, -2));
+        LinearLayout btns = row(10);
+        LinearLayout stop = button(null, "그만", CARD2, TEXT, 26, 15);
+        stopBtn = (TextView) stop.getChildAt(0);
+        tap(stop, new Runnable() { public void run() {
+            ClaudeAgent a = agent;
+            if (a != null && !a.isCancelled()) { a.cancel(); stopBtn.setText("멈추는 중…"); }
+            else if (a == null) closeSheet();
+        }});
+        btns.addView(stop, weighted(52));
+        LinearLayout again = button("mic", "다시 말하기", ACCENT, INK, 26, 15);
+        tap(again, new Runnable() { public void run() { listen(); } });
+        btns.addView(again, weighted(52));
+        c.addView(btns, lp(-1, dp(52)));
+
+        dim.addView(c, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+        return dim;
+    }
+
+    private void openSheet(String said) {
+        heard.setText("\"" + said + "\"");
+        stepLines.clear();
+        renderSteps(true);
+        stopBtn.setText("그만");
+        sheet.setVisibility(View.VISIBLE);
+        bars.start();
+    }
+
+    private void closeSheet() {
+        bars.stop();
+        sheet.setVisibility(View.GONE);
+    }
+
+    private void addStep(final String line) {
+        ui.post(new Runnable() { public void run() { stepLines.add(line); renderSteps(agent != null); }});
+    }
+
+    /** Lines are "S|step", "M|Claude's words" or "E|problem". The newest step shows a clock while working. */
+    private void renderSteps(boolean working) {
+        steps.removeAllViews();
+        if (stepLines.isEmpty()) {
+            steps.addView(stepRow("clock", working ? "무슨 뜻인지 생각하는 중…" : "끝났어요", ACCENT));
+            return;
+        }
+        int from = Math.max(0, stepLines.size() - 6);
+        for (int i = from; i < stepLines.size(); i++) {
+            String l = stepLines.get(i);
+            boolean tagged = l.length() > 2 && l.charAt(1) == '|';
+            String kind = tagged ? l.substring(0, 1) : "M";
+            String body = tagged ? l.substring(2) : l;
+            boolean newest = i == stepLines.size() - 1;
+            if (kind.equals("E")) steps.addView(stepRow("warn", body, WARN));
+            else if (kind.equals("S") && newest && working) steps.addView(stepRow("clock", body + "…", ACCENT));
+            else if (kind.equals("S")) steps.addView(stepRow("check", body, TEXT));
+            else steps.addView(stepRow(null, body, SUB));
+        }
+    }
+
+    private View stepRow(String icon, String s, int color) {
+        LinearLayout r = row(10);
+        if (icon != null) r.addView(new Icon(this, icon, icon.equals("check") ? GREEN : color), lp(dp(18), dp(18)));
+        r.addView(text(s, 14, color, false), new LinearLayout.LayoutParams(0, -2, 1));
+        return r;
+    }
+
+    private void finishAgent() {
+        ui.post(new Runnable() { public void run() {
+            agent = null;
+            bars.stop();
+            renderSteps(false);
+            stopBtn.setText("닫기");
+            String result = "";
+            for (int i = stepLines.size() - 1; i >= 0; i--) {
+                String l = stepLines.get(i);
+                if (l.startsWith("M|") || l.startsWith("E|")) { result = l.substring(2); break; }
+            }
+            caption.setText("최근: \"" + lastSaid + "\"" + (result.isEmpty() ? "" : " · " + result));
+        }});
+    }
+
+    // ================================================================== settings
     private void settings() {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout box = col(4);
         box.setPadding(dp(20), dp(8), dp(20), 0);
-        final EditText host = field(box, "수신기 주소 (자동으로 찾으면 비워 둬도 돼요)", prefs.getString("host", ""), InputType.TYPE_CLASS_TEXT);
-        final EditText key = field(box, "Claude API 키 (sk-ant-…)", prefs.getString("apiKey", ""),
-                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        final EditText model = field(box, "모델", prefs.getString("model", DEFAULT_MODEL), InputType.TYPE_CLASS_TEXT);
-        new AlertDialog.Builder(this).setTitle("설정").setView(box)
+        TextView kl = new TextView(this); kl.setText("Claude API 키 (sk-ant-…)"); kl.setTextSize(12);
+        box.addView(kl);
+        final EditText key = new EditText(this);
+        key.setSingleLine(true);
+        key.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        key.setText(prefs.getString("apiKey", ""));
+        box.addView(key);
+        TextView ml = new TextView(this); ml.setText("말로 조작할 때 쓰는 모델"); ml.setTextSize(12); ml.setPadding(0, dp(12), 0, 0);
+        box.addView(ml);
+        final RadioGroup g = new RadioGroup(this);
+        final RadioButton haiku = new RadioButton(this); haiku.setText("하이쿠: 빠르고 저렴 (추천)"); haiku.setId(View.generateViewId());
+        final RadioButton sonnet = new RadioButton(this); sonnet.setText("소넷: 여러 단계 요청에 더 정확, 느리고 비쌈"); sonnet.setId(View.generateViewId());
+        g.addView(haiku); g.addView(sonnet);
+        g.check(SONNET.equals(prefs.getString("model", DEFAULT_MODEL)) ? sonnet.getId() : haiku.getId());
+        box.addView(g);
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert).setTitle("설정").setView(box)
                 .setPositiveButton("저장", new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) {
-                    String h = host.getText().toString().trim();
-                    String m = model.getText().toString().trim();
                     prefs.edit().putString("apiKey", key.getText().toString().trim())
-                            .putString("model", m.isEmpty() ? DEFAULT_MODEL : m).apply();
-                    if (!h.equals(prefs.getString("host", "")) && !h.isEmpty()) useHost(h);
+                            .putString("model", g.getCheckedRadioButtonId() == sonnet.getId() ? SONNET : HAIKU).apply();
                 }})
                 .setNegativeButton("취소", null).show();
     }
 
-    private EditText field(LinearLayout box, String hint, String value, int type) {
-        TextView l = new TextView(this);
-        l.setText(hint); l.setTextSize(12); l.setPadding(0, dp(10), 0, 0);
-        box.addView(l);
-        EditText e = new EditText(this);
-        e.setSingleLine(true); e.setInputType(type); e.setText(value);
-        box.addView(e);
-        return e;
-    }
-
-    // ------------------------------------------------------------------ voice + Claude
+    // ================================================================== voice + Claude
     private void listen() {
-        if (agentBusy) { say("아직 앞의 요청을 처리하고 있어요"); return; }
-        if (prefs.getString("apiKey", "").isEmpty()) { say("설정에서 Claude API 키를 먼저 넣어 주세요"); settings(); return; }
+        if (agent != null) { addStep("M|아직 앞의 요청을 처리하고 있어요"); return; }
+        if (prefs.getString("apiKey", "").isEmpty()) { caption.setText("설정에서 Claude API 키를 먼저 넣어 주세요"); settings(); return; }
         Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
         i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
         i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ko-KR");
         i.putExtra(RecognizerIntent.EXTRA_PROMPT, "TV에 시킬 일을 말해 주세요");
         try { startActivityForResult(i, REQ_VOICE); }
-        catch (ActivityNotFoundException e) { say("음성 인식 앱이 없어요. Google 앱을 설치해 주세요"); }
+        catch (ActivityNotFoundException e) { caption.setText("음성 인식 앱이 없어요. Google 앱을 설치해 주세요"); }
     }
 
     @Override protected void onActivityResult(int req, int res, Intent data) {
@@ -355,14 +805,18 @@ public class MainActivity extends Activity implements Conn.Listener {
         ArrayList<String> r = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
         if (r == null || r.isEmpty()) return;
         final String said = r.get(0);
-        say("나: " + said);
-        agentBusy = true;
+        lastSaid = said;
+        String model = prefs.getString("model", DEFAULT_MODEL);
+        if (!HAIKU.equals(model) && !SONNET.equals(model)) model = DEFAULT_MODEL;   // older free-text setting
+        final ClaudeAgent a = new ClaudeAgent(conn, prefs.getString("apiKey", ""), model,
+                new ClaudeAgent.Log() { public void line(String s) { addStep(s); } });
+        agent = a;
+        openSheet(said);
         new Thread(new Runnable() { public void run() {
             try {
-                if (appList.isEmpty()) { loadAppsSync(); }
-                new ClaudeAgent(conn, prefs.getString("apiKey", ""), prefs.getString("model", DEFAULT_MODEL),
-                        new ClaudeAgent.Log() { public void line(String s) { say(s); } }).run(said, appList);
-            } finally { agentBusy = false; }
+                if (appList.isEmpty()) loadAppsSync();
+                a.run(said, appList);
+            } finally { finishAgent(); }
         }}).start();
     }
 
@@ -374,21 +828,16 @@ public class MainActivity extends Activity implements Conn.Listener {
         appList = sb.toString();
     }
 
-    private void say(final String s) {
-        ui.post(new Runnable() { public void run() {
-            String cur = log.getText().toString();
-            String[] lines = (cur + "\n" + s).split("\n");
-            int from = Math.max(0, lines.length - 6);
-            StringBuilder sb = new StringBuilder();
-            for (int i = from; i < lines.length; i++) { if (sb.length() > 0) sb.append('\n'); sb.append(lines[i]); }
-            log.setText(sb.toString());
-        }});
-    }
-
     // phone volume keys control the TV while this app is open
     @Override public boolean onKeyDown(int code, KeyEvent e) {
         if (code == KeyEvent.KEYCODE_VOLUME_UP) { conn.send("vol up"); return true; }
         if (code == KeyEvent.KEYCODE_VOLUME_DOWN) { conn.send("vol down"); return true; }
         return super.onKeyDown(code, e);
+    }
+
+    @Override public void onBackPressed() {
+        if (sheet.getVisibility() == View.VISIBLE && agent == null) { closeSheet(); return; }
+        if (connectView.getVisibility() == View.VISIBLE && connected) { hideConnect(); return; }
+        super.onBackPressed();
     }
 }

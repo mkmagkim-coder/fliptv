@@ -1,5 +1,11 @@
 # 플립TV (셋톱박스 리모컨)
 
+폰 하나로 안드로이드 TV나 TV에 연결한 플립5를 조작하는 리모컨이에요. 방향키·터치패드·글자 입력에 더해, 말로 시키면 Claude가 대신 눌러 줘요.
+
+- 설명 페이지: [docs/index.html](docs/index.html)
+- 업데이트 기록: [CHANGELOG.md](CHANGELOG.md)
+- 받기: [수신기 APK](apk/fliptv-receiver.apk) · [리모컨 APK](apk/fliptv-remote.apk)
+
 - fliptv-receiver.apk → 플립5(TV에 연결된 폰) 또는 안드로이드 TV(8 이상)에 설치
 - fliptv-remote.apk → 손에 드는 폰에 설치
 
@@ -30,18 +36,3 @@ adb shell dumpsys deviceidle whitelist +com.fliptv.receiver       # 선택, 효�
 3. **`dispatchGesture`가 즉시 false** (`click`/`tap`/`longclick`/`swipe`/`scroll` → `err gesture`): 이 TV에서는 접근성 제스처 주입이 거부된다(capability 33에 제스처 권한은 포함). 방향키·확인·뒤로·홈·`clicktext`·글자 입력·앱 실행·볼륨은 정상. 대안 후보(미구현): 커서 위치의 노드를 찾아 `ACTION_CLICK`.
 4. 글자 입력(`text`/`append`)은 입력창이 열려 있을 때만 된다(`err no text field`). SmartTube는 검색 화면을 먼저 연다.
 5. `adb screencap`은 이 TV에서 영상 재생 화면이 통째로 검게 나온다(재생 여부는 `dumpsys media_session`의 state/position으로 확인).
-
-## 1.2 (Dec 22)
-- 수신기: 안드로이드 8~12(진짜 방향키 주입 불가)용 방향키 보강
-  - 아무것도 선택 안 됐으면 첫 방향키가 커서에서 가장 가까운 항목을 선택
-  - 앱이 포커스를 못 받아도 수신기가 직접 선택을 기억하고 노란 테두리로 표시, 확인은 그 항목을 누름
-  - 앱의 포커스 검색이 비면 화면 위치로 다음 항목을 찾고, 끝이면 목록을 한 칸 넘긴 뒤 다시 찾음
-  - 스크롤·스와이프 대체가 13 전용 방향키 동작 대신 위 방식을 씀
-- 안드로이드 8.x에서 커서 오버레이가 죽을 수 있던 API 28 전용 설정을 버전 확인 뒤에만 씀
-- 1.0·1.1과 같은 서명이라 덮어 설치 가능. 실기기 미검증
-
-## 1.1 (Dec 21)
-- 수신기: 알림이 붙은 포그라운드 서비스로 실행해 TV 메모리 관리(TGuard)가 끄지 않게 함
-- 수신기: 제스처가 거부되면 커서 밑 화면 요소를 직접 누르고(click/longclick/tap), 스크롤은 접근성 스크롤 동작 → 안 되면 방향키로 대신함
-- 리모컨: 연결이 끊기면 약 8초 동안 자동으로 다시 연결해 명령을 보냄
-- 1.0과 같은 서명이라 덮어 설치 가능

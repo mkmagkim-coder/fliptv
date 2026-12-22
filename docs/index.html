@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>플립TV 리모컨 설명서</title>
+<style>
+  :root{--bg:#0E1530;--card:#18213F;--card2:#2A3560;--text:#E8ECF8;--sub:#9AA6C8;--accent:#FFC23D;--ink:#1A1400}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font-family:"Noto Sans KR",system-ui,-apple-system,sans-serif;line-height:1.65}
+  main{max-width:760px;margin:0 auto;padding:48px 20px 80px}
+  h1{font-size:34px;margin:0 0 8px}
+  h2{font-size:22px;margin:48px 0 12px;padding-top:8px}
+  h3{font-size:17px;margin:24px 0 8px}
+  p,li{color:var(--text)}
+  .lead{color:var(--sub);font-size:17px;margin:0 0 24px}
+  .sub{color:var(--sub)}
+  a{color:var(--accent)}
+  .btns{display:flex;flex-wrap:wrap;gap:12px;margin:24px 0}
+  .btn{display:inline-block;padding:14px 22px;border-radius:28px;background:var(--accent);color:var(--ink);font-weight:700;text-decoration:none}
+  .btn.ghost{background:transparent;color:var(--text);box-shadow:inset 0 0 0 1px var(--card2)}
+  .card{background:var(--card);border-radius:18px;padding:18px 20px;margin:12px 0}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
+  ol,ul{padding-left:22px}
+  code,kbd{background:var(--card2);border-radius:6px;padding:1px 6px;font-size:.92em}
+  pre{background:#0A1026;border-radius:12px;padding:14px 16px;overflow-x:auto;font-size:13px;color:#C9D1EA}
+  table{width:100%;border-collapse:collapse;font-size:15px}
+  th,td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--card2);vertical-align:top}
+  th{color:var(--sub);font-weight:500}
+  .tag{display:inline-block;font-size:12px;padding:2px 8px;border-radius:10px;background:var(--card2);color:var(--sub);margin-left:6px}
+  nav.toc a{display:inline-block;margin:0 14px 6px 0;font-size:14px}
+</style>
+</head>
+<body>
+<main>
+  <h1>플립TV 리모컨</h1>
+  <p class="lead">폰 하나로 안드로이드 TV나, TV에 연결한 플립5를 조작해요. 방향키·터치패드·글자 입력에 더해 말로 시키면 Claude가 대신 눌러 줘요.</p>
+  <div class="btns">
+    <a class="btn" href="../apk/fliptv-remote.apk">리모컨 APK 받기</a>
+    <a class="btn ghost" href="../apk/fliptv-receiver.apk">수신기 APK 받기</a>
+    <a class="btn ghost" href="../CHANGELOG.md">업데이트 기록</a>
+  </div>
+  <nav class="toc"><a href="#how">어떻게 동작하나</a><a href="#install">설치</a><a href="#use">쓰는 법</a><a href="#voice">말로 조작</a><a href="#android">안드로이드 버전</a><a href="#trouble">안 될 때</a></nav>
+
+  <h2 id="how">어떻게 동작하나</h2>
+  <div class="grid">
+    <div class="card"><h3 style="margin-top:0">수신기 <span class="tag">TV 쪽</span></h3><p class="sub" style="margin:0">TV(또는 TV에 꽂은 플립5)에 깔아요. 접근성 권한으로 방향키·터치·글자 입력·앱 실행을 대신 해 줘요.</p></div>
+    <div class="card"><h3 style="margin-top:0">리모컨 <span class="tag">손에 든 폰</span></h3><p class="sub" style="margin:0">같은 와이파이의 수신기를 스스로 찾아 연결해요. 말로 한 요청은 Claude가 명령으로 바꿔 보내요.</p></div>
+  </div>
+
+  <h2 id="install">설치</h2>
+  <h3>1. TV에 수신기 깔기</h3>
+  <ol>
+    <li>TV에서 <b>fliptv-receiver.apk</b>를 설치해요. USB, 파일 관리 앱, 또는 컴퓨터의 adb로 깔 수 있어요.</li>
+    <li>TV 설정 › 기기 환경설정 › 접근성 › <b>플립TV 수신기</b> › 사용을 켜요.</li>
+    <li>TCL TV는 앱 자동 시작도 허용해야 연결돼요. 메뉴가 안 보이면 아래 adb 명령을 써요.</li>
+  </ol>
+  <pre>adb connect TV주소:5555
+adb install -r fliptv-receiver.apk
+adb shell appops set com.fliptv.receiver APP_AUTO_START allow
+adb shell settings put secure enabled_accessibility_services com.fliptv.receiver/com.fliptv.receiver.RemoteService
+adb shell settings put secure accessibility_enabled 1</pre>
+  <p class="sub">마지막 두 줄은 다른 접근성 서비스 설정을 덮어써요. 이미 쓰는 접근성 앱이 있으면 TV 설정 메뉴에서 켜세요.</p>
+  <h3>2. 폰에 리모컨 깔기</h3>
+  <ol>
+    <li>손에 들 폰에 <b>fliptv-remote.apk</b>를 설치해요(안드로이드 8 이상).</li>
+    <li>앱을 열면 같은 와이파이의 수신기를 찾아요. 하나면 바로 연결되고, 여럿이면 고르면 돼요.</li>
+    <li>말로 조작하려면 설정(톱니바퀴)에서 Claude API 키를 넣어요.</li>
+  </ol>
+
+  <h2 id="use">쓰는 법</h2>
+  <table>
+    <tr><th>화면</th><th>할 수 있는 일</th></tr>
+    <tr><td>위쪽 기기 이름</td><td>누르면 다른 수신기로 바꾸거나 다시 찾아요. 초록 점은 연결됨, 주황 점은 연결 안 됨이에요.</td></tr>
+    <tr><td>방향키</td><td>위·아래·왼쪽·오른쪽, 가운데 확인. 길게 누르면 계속 움직여요.</td></tr>
+    <tr><td>터치패드</td><td>밀면 TV 커서 이동, 톡 누르면 클릭, 길게 누르면 길게 클릭, 두 손가락으로 스크롤.</td></tr>
+    <tr><td>글자 입력</td><td>TV에서 입력칸을 고른 뒤 글자를 보내요. 엔터·한 글자 지우기도 있어요.</td></tr>
+    <tr><td>뒤로 · 홈 · 최근 앱</td><td>TV 리모컨의 같은 버튼과 같아요.</td></tr>
+    <tr><td>볼륨 · 음소거 · 재생</td><td>폰의 볼륨 버튼으로도 TV 볼륨이 바뀌어요.</td></tr>
+    <tr><td>바로 열기</td><td>TV에 깔린 앱을 바로 켜요. 유튜브·넷플릭스·티빙 같은 앱이 앞에 와요.</td></tr>
+  </table>
+
+  <h2 id="voice">말로 조작</h2>
+  <p>노란 <b>말로 조작하기</b>를 누르고 말하면, Claude가 할 일을 단계로 나눠 수신기에 보내요. 진행 상황이 아래 창에 보이고 <b>그만</b>으로 멈출 수 있어요.</p>
+  <div class="card">
+    <p style="margin:0 0 6px">예시</p>
+    <ul style="margin:0">
+      <li>"유튜브에서 침착맨 삼국지 틀어줘"</li>
+      <li>"볼륨 3칸 올려"</li>
+      <li>"넷플릭스 켜"</li>
+      <li>"빨리 감아"</li>
+    </ul>
+  </div>
+  <h3>모델 고르기</h3>
+  <table>
+    <tr><th>모델</th><th>특징</th></tr>
+    <tr><td>하이쿠 <span class="tag">기본</span></td><td>앱 열기, 검색·재생, 볼륨 같은 요청에 충분하고 빠르고 저렴해요.</td></tr>
+    <tr><td>소넷</td><td>처음 보는 앱에서 여러 화면을 거쳐야 하는 요청에 더 정확해요. 느리고 비용이 더 들어요.</td></tr>
+  </table>
+  <p class="sub">API 키는 폰 안에만 저장되고, 요청은 폰에서 Claude로 바로 가요.</p>
+
+  <h2 id="android">안드로이드 버전</h2>
+  <table>
+    <tr><th>수신기를 깐 기기</th><th>방향키 동작</th></tr>
+    <tr><td>안드로이드 13 이상</td><td>진짜 방향키를 눌러요. 모든 앱에서 TV 리모컨과 같아요.</td></tr>
+    <tr><td>안드로이드 8~12 (예: 안드로이드 11 TV)</td><td>화면 항목을 직접 골라 옮기고, 고른 항목에 노란 테두리를 그려요. 게임이나 화면을 직접 그리는 일부 영상 플레이어 버튼에선 안 먹을 수 있어요.</td></tr>
+  </table>
+
+  <h2 id="trouble">안 될 때</h2>
+  <ul>
+    <li><b>수신기를 못 찾아요:</b> TV에서 플립TV 수신기 앱을 한 번 열고, 폰과 TV가 같은 와이파이인지 봐요. 그래도 안 되면 연결 화면의 <b>주소 직접 넣기</b>를 써요.</li>
+    <li><b>접근성은 켜졌는데 연결이 안 돼요 (TCL):</b> 앱 자동 시작이 막혀 있어요. 위 adb의 <code>APP_AUTO_START</code> 줄을 실행한 뒤 접근성을 껐다 켜요.</li>
+    <li><b>앱을 켜면 잠깐 끊겨요:</b> TV 메모리 관리가 수신기를 잠시 끄는 거예요. 1~4초 뒤 다시 살아나고 리모컨이 알아서 다시 붙어요.</li>
+    <li><b>터치패드 클릭이 안 먹어요:</b> 일부 TV는 터치를 막아요. 이때는 커서 밑 항목을 직접 누르는 방식으로 대신해요. 방향키를 쓰는 편이 더 확실해요.</li>
+  </ul>
+
+  <p class="sub" style="margin-top:48px">자세한 변경 내용은 <a href="../CHANGELOG.md">업데이트 기록</a>에 있어요.</p>
+</main>
+</body>
+</html>

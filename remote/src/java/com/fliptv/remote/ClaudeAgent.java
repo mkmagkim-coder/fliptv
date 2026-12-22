@@ -21,7 +21,7 @@ public class ClaudeAgent {
     static final int MAX_ROUNDS = 4;
 
     static final String SYSTEM =
-        "You control an Android phone (a Galaxy Z Flip5) used as a TV set-top box, for a Korean user. "
+        "You control an Android device on a TV (an Android TV, or a phone used as a set-top box), for a Korean user. "
       + "Turn the user's spoken request into a short list of actions. Reply with ONE JSON object only, no prose:\n"
       + "{\"say\": \"<one short Korean sentence for the user>\", \"actions\": [ ... ]}\n"
       + "Actions (use only these):\n"
@@ -44,6 +44,11 @@ public class ClaudeAgent {
     private final Conn conn;
     private final String apiKey, model;
     private final Log log;
+    private volatile boolean cancelled;
+
+    /** Stops after the current step (the 그만 button). */
+    public void cancel() { cancelled = true; }
+    public boolean isCancelled() { return cancelled; }
 
     public ClaudeAgent(Conn conn, String apiKey, String model, Log log) {
         this.conn = conn; this.apiKey = apiKey; this.model = model; this.log = log;
@@ -56,10 +61,12 @@ public class ClaudeAgent {
             messages.put(msg("user", "Installed apps (label=package):\n" + appList + "\n\nCurrent screen:\n"
                     + trim(conn.callBlocking("screen"), 2500) + "\n\nUser said: " + utterance));
             for (int round = 0; round < MAX_ROUNDS; round++) {
+                if (cancelled) { log.line("M|멈췄어요."); return; }
                 String reply = ask(messages);
+                if (cancelled) { log.line("M|멈췄어요."); return; }
                 JSONObject plan = parsePlan(reply);
                 String say = plan.optString("say", "");
-                if (!say.isEmpty()) log.line("Claude: " + say);
+                if (!say.isEmpty()) log.line("M|" + say);
                 JSONArray actions = plan.optJSONArray("actions");
                 boolean look = execute(actions);
                 if (!look) return;
@@ -67,9 +74,9 @@ public class ClaudeAgent {
                 messages.put(msg("user", "Screen now:\n" + trim(conn.callBlocking("screen"), 3000)
                         + "\n\nContinue the same request. If it is done, return an empty actions list."));
             }
-            log.line("단계가 많아서 여기서 멈췄어요.");
+            log.line("E|단계가 많아서 여기서 멈췄어요.");
         } catch (Exception e) {
-            log.line("오류: " + e.getMessage());
+            log.line("E|오류: " + e.getMessage());
         }
     }
 
@@ -84,20 +91,48 @@ public class ClaudeAgent {
         if (actions == null) return false;
         int limit = Math.min(actions.length(), 30);
         for (int i = 0; i < limit; i++) {
+            if (cancelled) return false;
             JSONObject a = actions.getJSONObject(i);
             String cmd = toCommand(a);
             if (cmd == null) continue;
-            if (cmd.equals("look")) return true;
+            if (cmd.equals("look")) { log.line("S|화면 읽는 중"); return true; }
+            String what = describe(a);
+            if (what != null) log.line("S|" + what);
             if (cmd.startsWith("wait ")) { Thread.sleep(Math.min(8000, Long.parseLong(cmd.substring(5)))); continue; }
             int n = Math.max(1, Math.min(20, a.optInt("n", 1)));
             for (int k = 0; k < n; k++) {
                 String r = conn.callBlocking(cmd);
-                if (r.startsWith("err")) { log.line("  " + cmd + " → " + r); break; }
+                if (r.startsWith("err")) { log.line("E|안 됐어요: " + (what != null ? what : cmd)); break; }
                 if (n > 1) Thread.sleep(120);
             }
             Thread.sleep(250);
         }
         return false;
+    }
+
+    /** A short Korean line for the step list, or null for steps not worth showing (waits). */
+    static String describe(JSONObject a) {
+        String t = a.optString("a");
+        switch (t) {
+            case "launch": return "앱 열기";
+            case "youtube": return "유튜브에서 \"" + a.optString("q") + "\" 검색";
+            case "url": return "주소 열기";
+            case "key": return "리모컨 " + keyName(a.optString("k")) + (a.optInt("n", 1) > 1 ? " " + a.optInt("n", 1) + "번" : "");
+            case "text": return "\"" + a.optString("s") + "\" 입력";
+            case "enter": return "입력 완료";
+            case "clicktext": return "\"" + a.optString("s") + "\" 누르기";
+            case "swipe": return "화면 넘기기";
+            case "vol": return "볼륨 " + ("up".equals(a.optString("d")) ? "올리기" : "down".equals(a.optString("d")) ? "내리기" : "끄기");
+            case "media": return "재생 조작";
+            default: return null;
+        }
+    }
+
+    static String keyName(String k) {
+        switch (k) {
+            case "up": return "위"; case "down": return "아래"; case "left": return "왼쪽"; case "right": return "오른쪽";
+            case "ok": return "확인"; case "back": return "뒤로"; case "home": return "홈"; default: return k;
+        }
     }
 
     /** Maps one JSON action to a receiver command line, or null if unknown. */
