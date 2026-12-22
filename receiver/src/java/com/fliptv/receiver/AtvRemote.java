@@ -65,6 +65,16 @@ final class AtvRemote {
 
     AtvRemote(Store s) { store = s; }
 
+    // ---- step log, read with "atv log" (also printed to logcat as System.out)
+    private final java.util.ArrayDeque<String> logs = new java.util.ArrayDeque<>();
+    void log(String m) {
+        String line = new java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.ROOT).format(new java.util.Date()) + " " + m;
+        System.out.println("FlipTV-atv " + line);
+        synchronized (logs) { logs.addLast(line); while (logs.size() > 60) logs.removeFirst(); }
+    }
+    String logText() { synchronized (logs) { StringBuilder b = new StringBuilder(); for (String l : logs) b.append(l).append('\n'); return b.toString(); } }
+    static String why(Throwable e) { String m = e.getClass().getSimpleName() + ": " + e.getMessage(); Throwable c = e.getCause(); if (c != null && c != e) m += " / " + c.getClass().getSimpleName() + ": " + c.getMessage(); return m; }
+
     boolean ready() { return "ready".equals(state); }
 
     // ------------------------------------------------------------------ public control
@@ -109,8 +119,10 @@ final class AtvRemote {
         state = "pairing";
         SSLSocket s = null;
         try {
+            log("pair: open " + PAIR_PORT);
             s = open(PAIR_PORT);
-            if (s == null) { state = "no-service"; return; }
+            if (s == null) { state = "no-service"; log("pair: no service"); return; }
+            log("pair: connected " + host + " " + s.getSession().getProtocol());
             InputStream in = s.getInputStream(); OutputStream out = s.getOutputStream();
             sendPair(out, 10, new Pb().str(1, "atvremote").str(2, "FlipTV"));
             expect(in, 11);
@@ -119,6 +131,7 @@ final class AtvRemote {
             expect(in, 20);
             sendPair(out, 30, new Pb().msg(1, new Pb().num(1, 3).num(2, 6)).num(2, 1));
             expect(in, 31);
+            log("pair: code shown on TV");
             state = "needs-code";
             String c = codes.poll(180, TimeUnit.SECONDS);
             if (c == null) { state = "error code timeout"; return; }
@@ -126,16 +139,20 @@ final class AtvRemote {
             RSAPublicKey mine = (RSAPublicKey) cert().getPublicKey();
             RSAPublicKey theirs = (RSAPublicKey) s.getSession().getPeerCertificates()[0].getPublicKey();
             byte[] secret = secret(mine, theirs, c);
-            if (secret == null) { state = "wrong-code"; return; }
+            if (secret == null) { state = "wrong-code"; log("pair: code check byte does not match"); return; }
             sendPair(out, 40, new Pb().bin(1, secret));
             Map<Integer, List<Object>> r = read(in);
+            log("pair: secret answer status " + status(r) + " fields " + r.keySet());
             if (status(r) != 200 || !r.containsKey(41)) { state = "wrong-code"; return; }
             store.setPaired(true);
             closeQuiet(s); s = null;
+            // The TV restarts its remote service right after pairing; give it a moment.
+            try { Thread.sleep(2500); } catch (InterruptedException ignored) {}
             startLink();
         } catch (InterruptedException e) {
             state = "off";
         } catch (Exception e) {
+            log("pair: failed " + why(e));
             state = "error " + e.getMessage();
         } finally { closeQuiet(s); }
     }
@@ -177,27 +194,32 @@ final class AtvRemote {
     }
 
     private void linkLoop() {
-        int fails = 0;
+        int fails = 0, refusals = 0;
         while (enabled) {
             state = "connecting";
             SSLSocket s = null;
             try {
                 s = open(REMOTE_PORT);
-                if (s == null && refused) {   // the port is there but the TV no longer knows our certificate
-                    store.setPaired(false); enabled = false; state = "needs-pair"; break;
-                }
-                if (s == null) { state = "no-service"; }
+                if (s == null && refused) {
+                    // The port answers but turns us down. Right after pairing this can be the TV restarting
+                    // its service, so only give up (pairing needed again) after many tries over about a minute.
+                    refusals++;
+                    log("link: refused " + refusals + "/10");
+                    if (refusals >= 10) { store.setPaired(false); enabled = false; state = "needs-pair"; break; }
+                } else if (s == null) { state = "no-service"; log("link: no service"); }
                 else {
                     s.setSoTimeout(0);
                     InputStream in = s.getInputStream();
                     synchronized (this) { link = s; linkOut = s.getOutputStream(); }
-                    fails = 0;
+                    fails = 0; refusals = 0;
+                    log("link: connected " + host + " " + s.getSession().getProtocol());
                     while (enabled) {
                         Map<Integer, List<Object>> m = read(in);
+                        if (!m.containsKey(8)) log("link: got " + m.keySet());
                         if (m.containsKey(1)) {          // remote_configure -> tell the TV who we are
                             write(linkOut, new Pb().msg(1, new Pb().num(1, 622).msg(2, new Pb()
                                     .str(1, "FlipTV").str(2, "FlipTV").num(3, 1).str(4, "1")
-                                    .str(5, "com.fliptv.receiver").str(6, "1.4"))).bytes());
+                                    .str(5, "com.fliptv.receiver").str(6, "1.5"))).bytes());
                             state = "ready";
                         } else if (m.containsKey(2)) {   // remote_set_active
                             write(linkOut, new Pb().msg(2, new Pb().num(1, 622)).bytes());
@@ -207,12 +229,14 @@ final class AtvRemote {
                             Map<Integer, List<Object>> p = parse((byte[]) m.get(8).get(0));
                             if (p.containsKey(1)) v = (Long) p.get(1).get(0);
                             write(linkOut, new Pb().msg(9, new Pb().num(1, v)).bytes());
-                        } else if (m.containsKey(3)) {   // remote_error: the TV forgot us
+                        } else if (m.containsKey(3)) {   // remote_error
+                            log("link: remote error " + parse((byte[]) m.get(3).get(0)));
                             state = "error remote";
                         }
                     }
                 }
-            } catch (Exception ignored) {
+            } catch (Exception e) {
+                log("link: dropped " + why(e));
             } finally {
                 synchronized (this) { if (link == s) link = null; }
                 closeQuiet(s);
@@ -220,7 +244,7 @@ final class AtvRemote {
             if (!enabled) break;
             if ("ready".equals(state) || "connecting".equals(state)) state = "connecting";
             fails++;
-            try { Thread.sleep(Math.min(30000, 1500L * fails)); } catch (InterruptedException e) { break; }
+            try { Thread.sleep(refusals > 0 ? 5000 : Math.min(30000, 1500L * fails)); } catch (InterruptedException e) { break; }
         }
         if (!enabled && !"needs-pair".equals(state)) state = "off";
     }
@@ -233,17 +257,24 @@ final class AtvRemote {
         hosts.addAll(localAddresses());
         if (host != null) hosts.add(0, host);
         refused = false;
-        for (String h : hosts) {
-            Socket raw = new Socket();
-            try {
-                raw.connect(new InetSocketAddress(h, port), 2500);
-                SSLSocket s = (SSLSocket) ctx.getSocketFactory().createSocket(raw, h, port, true);
-                s.setSoTimeout(15000);
-                s.startHandshake();
-                host = h;
-                return s;
-            } catch (javax.net.ssl.SSLException e) { refused = true; closeQuiet(raw); }
-            catch (IOException e) { closeQuiet(raw); }
+        for (String h : new java.util.LinkedHashSet<>(hosts)) {
+            for (int tls12 = 0; tls12 < 2; tls12++) {   // second try offers TLS 1.2 only
+                Socket raw = new Socket();
+                try {
+                    raw.connect(new InetSocketAddress(h, port), 2500);
+                } catch (IOException e) { closeQuiet(raw); log("open " + h + ":" + port + " tcp " + why(e)); break; }
+                try {
+                    SSLSocket s = (SSLSocket) ctx.getSocketFactory().createSocket(raw, h, port, true);
+                    if (tls12 == 1) s.setEnabledProtocols(new String[]{"TLSv1.2"});
+                    s.setSoTimeout(15000);
+                    s.startHandshake();
+                    host = h;
+                    return s;
+                } catch (IOException e) {
+                    refused = true; closeQuiet(raw);
+                    log("open " + h + ":" + port + (tls12 == 1 ? " tls1.2 " : " tls ") + why(e));
+                }
+            }
         }
         return null;
     }
@@ -284,7 +315,7 @@ final class AtvRemote {
 
     private void ensureKeys() throws Exception {
         if (keyCache != null) return;
-        File kf = new File(store.dir(), "atv.key"), cf = new File(store.dir(), "atv.crt");
+        File kf = new File(store.dir(), "atv2.key"), cf = new File(store.dir(), "atv2.crt");
         if (!kf.exists() || !cf.exists()) {
             KeyPairGenerator g = KeyPairGenerator.getInstance("RSA");
             g.initialize(2048);
@@ -301,11 +332,17 @@ final class AtvRemote {
     /** A minimal X.509 v3 certificate, CN=FlipTV, signed with its own key (SHA-256 with RSA). */
     static byte[] selfSigned(KeyPair kp) throws Exception {
         byte[] sigAlg = seq(tlv(0x06, new byte[]{0x2A, (byte) 0x86, 0x48, (byte) 0x86, (byte) 0xF7, 0x0D, 0x01, 0x01, 0x0B}), new byte[]{0x05, 0x00});
-        byte[] name = seq(tlv(0x31, seq(tlv(0x06, new byte[]{0x55, 0x04, 0x03}), tlv(0x0C, "FlipTV".getBytes("UTF-8")))));
-        byte[] validity = seq(tlv(0x17, "250101000000Z".getBytes("US-ASCII")), tlv(0x17, "491231235959Z".getBytes("US-ASCII")));
+        // Same shape the open-source Android TV remote clients use: CN=atvremote, not a CA, valid from yesterday.
+        byte[] name = seq(tlv(0x31, seq(tlv(0x06, new byte[]{0x55, 0x04, 0x03}), tlv(0x0C, "atvremote".getBytes("UTF-8")))));
+        java.text.SimpleDateFormat utc = new java.text.SimpleDateFormat("yyMMddHHmmss'Z'", java.util.Locale.ROOT);
+        utc.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+        String from = utc.format(new java.util.Date(System.currentTimeMillis() - 86400000L));
+        byte[] validity = seq(tlv(0x17, from.getBytes("US-ASCII")), tlv(0x17, "491231235959Z".getBytes("US-ASCII")));
+        byte[] basic = seq(tlv(0x06, new byte[]{0x55, 0x1D, 0x13}), new byte[]{0x01, 0x01, (byte) 0xFF}, tlv(0x04, seq()));
+        byte[] extensions = tlv(0xA3, seq(basic));
         byte[] serial = tlv(0x02, new BigInteger(63, new SecureRandom()).add(BigInteger.ONE).toByteArray());
         byte[] version = tlv(0xA0, tlv(0x02, new byte[]{0x02}));
-        byte[] tbs = seq(version, serial, sigAlg, name, validity, name, kp.getPublic().getEncoded());
+        byte[] tbs = seq(version, serial, sigAlg, name, validity, name, kp.getPublic().getEncoded(), extensions);
         Signature sg = Signature.getInstance("SHA256withRSA");
         sg.initSign(kp.getPrivate());
         sg.update(tbs);

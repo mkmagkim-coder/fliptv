@@ -290,6 +290,7 @@ public class RemoteService extends AccessibilityService {
             case "info": return "ok sdk=" + Build.VERSION.SDK_INT + " adb=" + adb.state + " atv=" + atv.state
                     + " ime=" + imeState() + " keys=" + keyWay() + " version=" + versionName();
             case "atv": return atvCmd(arg);
+            case "rawkey": return rawKey(arg);
             case "ime": return imeCmd(arg);
             case "adb": return adbCmd(arg);
             default: return "err unknown command";
@@ -377,6 +378,35 @@ public class RemoteService extends AccessibilityService {
         return "ok " + imeState();
     }
 
+    /**
+     * Test command for comparing key styles (e.g. SmartTube's pause on OK):
+     * "rawkey adb keyboard|dpad|gamepad <code>", "rawkey ime <code> [holdMs] [dpad]", "rawkey atv <code>".
+     */
+    private String rawKey(String arg) {
+        String[] a = arg.trim().split("\\s+");
+        try {
+            if (a.length >= 3 && a[0].equals("adb")) {
+                if (!a[1].matches("keyboard|dpad|gamepad")) return "err source";
+                int code = Integer.parseInt(a[2]);
+                if (code < 1 || code > 400 || !adb.ready()) return "err";
+                adb.run("input " + a[1] + " keyevent " + code);
+                return "ok";
+            }
+            if (a.length >= 2 && a[0].equals("ime")) {
+                int code = Integer.parseInt(a[1]);
+                int hold = a.length >= 3 ? Math.max(0, Math.min(1000, Integer.parseInt(a[2]))) : 0;
+                int src = a.length >= 4 && a[3].equals("dpad") ? android.view.InputDevice.SOURCE_DPAD
+                        : a.length >= 4 && a[3].equals("keyboard") ? android.view.InputDevice.SOURCE_KEYBOARD : 0;
+                return code > 0 && code <= 400 && KeyIme.key(code, src, hold) ? "ok" : "err";
+            }
+            if (a.length >= 2 && a[0].equals("atv")) {
+                int code = Integer.parseInt(a[1]);
+                return code > 0 && code <= 400 && atv.key(code) ? "ok" : "err";
+            }
+        } catch (NumberFormatException e) { return "err number"; }
+        return "err usage";
+    }
+
     /** "atv pair|code XXXXXX|on|off|status": the TV's own remote service (Google TV remote). */
     private String atvCmd(String arg) {
         String[] a = arg.split(" ", 2);
@@ -386,6 +416,7 @@ public class RemoteService extends AccessibilityService {
             case "on": atv.start(); return "ok " + atv.state;
             case "off": atv.stop(); return "ok off";
             case "forget": atv.stop(); prefs(this).edit().putBoolean("atvPaired", false).apply(); return "ok off";
+            case "log": return atv.logText() + "end";
             default: return "ok " + atv.state;
         }
     }

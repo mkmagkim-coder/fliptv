@@ -23,3 +23,12 @@ TV 주소는 집 공유기 기준(지난번 192.168.0.118). 결과는 항목마�
 - 3 시도 B(플립TV 키 입력): 됨. TV 홈 방향키·홈, 넷플릭스 이동·확인·재생·일시정지/재개·뒤로, SmartTube 4방향·확인·뒤로. 안 됨: 넷플릭스 검색칸 text(`err no text field`, mServedView=null, inputType=0x0 — 넷플릭스가 시스템 입력칸을 안 엶). SmartTube 재생 중 확인 일시정지 안 됨(adb 확인키도 같음 → 앱 동작).
 - 4 전환: adb on → keys=adb(허용 창 없음), adb off → keys=ime. atv로 내려가는지는 미확인.
 - 정리: 키보드 T_IME로 복귀, 키 입력 비활성, 디버깅 켬(`keys=adb`).
+
+## 1.5 시험 순서 (수신기만 1.5)
+0. `adb install -r apk/fliptv-receiver.apk`, 접근성 껐다 켜기, `info` version=1.5. 원래 키보드 값 다시 적어 두기.
+1. 시도 A 다시: `adb off`, `atv forget`, `atv pair` → screencap으로 코드 읽기 → `atv code XXXXXX` → 1분 동안 `atv status`를 5초마다. ready가 되면 keys=atv로 TV 홈·넷플릭스·SmartTube 방향키·확인·뒤로·홈, 수신기 재시작 뒤 코드 없이 다시 붙는지.
+   - 안 되면 `printf 'atv log\n' | nc -q2 TV 8765` 전체와 같은 시각 TV logcat(AtvRemote·keystore·ssl 줄)을 그대로 적기.
+2. SmartTube 재생 중 일시정지 비교(영상 재생 중, 매번 재생 상태로 돌려 놓고):
+   - 사용자에게 TV 실제 리모컨 확인키를 한 번 눌러 달라고 하고, 바로 `adb shell dumpsys input | grep -A12 RecentQueue`(없으면 `getevent -lt` 켜 둔 채 눌러 달라고 하기)로 진짜 키의 keyCode·source·deviceId·scanCode·누름 시간 적기.
+   - 우리 키 각각 한 번씩: `rawkey adb keyboard 23`, `rawkey adb dpad 23`, `rawkey adb gamepad 23`, `rawkey adb dpad 66`, (`ime set` 후) `rawkey ime 23 0`, `rawkey ime 23 120 dpad`, (A가 되면) `rawkey atv 23`. 각각 멈췄는지.
+3. 정리: 키보드 원래 값으로, 키 입력 비활성, 디버깅은 시작 때처럼.

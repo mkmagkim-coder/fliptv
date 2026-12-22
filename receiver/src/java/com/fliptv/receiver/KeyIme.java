@@ -30,14 +30,22 @@ public class KeyIme extends InputMethodService {
     }
 
     /** Sends one key press (down + up) to the app that has focus. */
-    static boolean key(int code) {
+    static boolean key(int code) { return key(code, 0, 0); }
+
+    /** Same, with an input source (e.g. InputDevice.SOURCE_DPAD) and a hold time between down and up. */
+    static boolean key(int code, int source, int holdMs) {
         KeyIme k = instance;
         if (k == null) return false;
         InputConnection ic = k.getCurrentInputConnection();
         if (ic == null) return false;
         long t = SystemClock.uptimeMillis();
-        boolean a = ic.sendKeyEvent(new KeyEvent(t, t, KeyEvent.ACTION_DOWN, code, 0, 0, -1, 0, 0));
-        boolean b = ic.sendKeyEvent(new KeyEvent(t, SystemClock.uptimeMillis(), KeyEvent.ACTION_UP, code, 0, 0, -1, 0, 0));
+        KeyEvent down = new KeyEvent(t, t, KeyEvent.ACTION_DOWN, code, 0, 0, -1, 0, 0);
+        if (source != 0) down.setSource(source);
+        boolean a = ic.sendKeyEvent(down);
+        if (holdMs > 0) try { Thread.sleep(holdMs); } catch (InterruptedException ignored) {}
+        KeyEvent up = new KeyEvent(t, SystemClock.uptimeMillis(), KeyEvent.ACTION_UP, code, 0, 0, -1, 0, 0);
+        if (source != 0) up.setSource(source);
+        boolean b = ic.sendKeyEvent(up);
         return a && b;
     }
 
