@@ -15,3 +15,11 @@ TV 주소는 집 공유기 기준(지난번 192.168.0.118). 결과는 항목마�
    - 끝나면 원래 키보드로: `adb shell ime set <원래 값>` (`adb shell settings get secure default_input_method`로 미리 적어 두기).
 4. 묶기 확인: `adb on`(디버깅 연결) 상태에서 keys=adb 로 바뀌는지, `adb off` 하면 atv/ime로 내려가는지.
 5. 음성(폰 리모컨 1.4, 사용자 API 키): "유튜브에서 뉴진스 틀어줘", "넷플릭스 켜고 아래로 세 칸 내려서 틀어줘", "볼륨 세 칸 올려줘"를 keys=adb / atv / ime / fallback 에서 각각. 걸린 시간과 성공 여부.
+
+## 1.4 실측 결과 (2026-12-22, AM01 검수 세션)
+- 0 설치: 됨. 원래 키보드 `com.tcl.inputmethod.international/.T_IME`. 시험 내내 강제 종료 없음.
+- 1 기준(keys=fallback): 넷플릭스 key down/ok `err nothing to select`, TV 홈 key ok `err click failed`.
+- 2 시도 A(TV 리모컨 서비스): 안 됨. 6466·6467 열림, 코드 표시 됨. 코드 두 번(AA6353, 035C7A) 모두 checking 뒤 needs-pair(wrong-code 아님, TV 코드 창 닫힘). TV logcat에 6467 접속(TLSv1.3)은 있고 6466 접속 기록 없음. 코드 입력 약 1초 뒤 TV keystore가 `atvremote-…` 키·인증서 삭제. 수신기 쪽 로그 없음 → 다음 시도 땐 단계별 로그 필요.
+- 3 시도 B(플립TV 키 입력): 됨. TV 홈 방향키·홈, 넷플릭스 이동·확인·재생·일시정지/재개·뒤로, SmartTube 4방향·확인·뒤로. 안 됨: 넷플릭스 검색칸 text(`err no text field`, mServedView=null, inputType=0x0 — 넷플릭스가 시스템 입력칸을 안 엶). SmartTube 재생 중 확인 일시정지 안 됨(adb 확인키도 같음 → 앱 동작).
+- 4 전환: adb on → keys=adb(허용 창 없음), adb off → keys=ime. atv로 내려가는지는 미확인.
+- 정리: 키보드 T_IME로 복귀, 키 입력 비활성, 디버깅 켬(`keys=adb`).
