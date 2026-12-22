@@ -68,3 +68,36 @@ TV 주소는 집 공유기 기준(지난번 192.168.0.118). 결과는 항목마�
    - 실제 리모컨 확인키 비교: **보류(사용자 귀가 후)**. 입력 장치 후보: `rtk_keypad`(/dev/input/event1, deviceId 1), `mtkinp`(/dev/input/event0, deviceId 65534), 그 밖에 `virtual-search`(event2, 74). 다음엔 `adb shell getevent -lt` 켠 채 리모컨 확인키 1회 → `dumpsys input | grep -A24 RecentQueue`로 keyCode·source·deviceId·scanCode·누름 시간 기록.
 3. 정리 **됨**: 키보드 T_IME 복귀, KeyIme 비활성(enabled_input_methods=T_IME만), 디버깅 켬, SmartTube 일시정지.
    - 마지막 `info`: `ok sdk=30 adb=ready atv=needs-pair ime=off keys=adb version=1.5`
+
+## androidtvremote2 비교 시험 (2026-12-22, AM01 → 거실 TCL TV)
+- 환경: AM01 `~/atvtest`(python3-venv가 없어 `uv venv`로 같은 위치에 만듦), androidtvremote2 0.3.3. 수신기는 `atv off`(info `atv=off`).
+- **판정: 우리 구현 문제.** 같은 TV에서 라이브러리는 페어링 뒤 6466 연결(`async_connect`)까지 됨. TV 쪽 리모컨 서비스는 정상.
+- 라이브러리 출력 핵심(UTC):
+  ```
+  04:20:26.721 Connected to ('192.168.0.118', 6467)
+  04:20:48.232 PAIRING FINISHED OK            (코드 0658E6, screencap으로 읽음)
+  04:20:50.887 Connected to ('192.168.0.118', 6466)
+  04:20:51.097 CONNECT OK device_info={'manufacturer': 'TCL', 'model': 'Smart TV Pro', 'sw_version': '7.1.1035172387'}
+  04:22:57.456 Connected to ('192.168.0.118', 6466)   ← 다시 실행: 코드 없이 저장된 인증서로 바로 연결
+  04:22:57.479 Device supports: [PING|KEY|IME|VOICE|UNKNOWN_1|POWER|VOLUME|APP_LINK: 639]
+  ```
+  (첫 연결 중 04:21:18 `Connection lost. Error: SSL shutdown timed out` 한 줄이 있었지만 이후 키는 모두 화면에 반영됨)
+- TV logcat(두 번째 페어링 "AM01 atvtest2", KST):
+  ```
+  13:24:25.303 I/AtvRemote.TcpPairingServer: New client connected: /192.168.0.13:57400 (TLSv1.3 TLS_AES_256_GCM_SHA384)
+  13:24:47.544 W/KeyStore: KeyStore exception / ServiceSpecificException (code 7)   ×3  ← 성공한 라이브러리에서도 같음 → 실패 원인 아님
+  13:24:50.094 D/AtvRemote.ConnectedClients: Client 192.168.0.13:43646 connecting
+  13:24:50.110 I/AtvRemote.PacketReaderThread: Communication starting with 192.168.0.13:43646
+  13:24:50.352 W/KeyStore: (code 7) at conscrypt TrustManagerImpl.findTrustAnchorBySubjectAndPublicKey … checkClientTrusted   ← 6466에서 클라이언트 인증서 검사
+  13:24:50.395 I/AtvRemote.ConnectedClients: Client 192.168.0.13:43646 connected
+  13:24:50.471 I/AtvRemote.ConnectedClient: Build information received: … app_name=atvremote app_version=1.0.0
+  ```
+  수신기 1.5 때는 6466에 대해 `ConnectedClients … connecting` 줄조차 없었음(TLS 단계에서 끊김).
+- 키가 움직였는지(TV 홈, 캡처로 확인): HOME **됨**, DPAD_DOWN **됨**(배너 "지금 보기"→추천 줄), DPAD_UP **됨**(배너로 복귀), DPAD_CENTER **됨**(작품 상세 화면 열림, 구매 버튼은 안 누름), HOME **됨**(홈 복귀).
+- SmartTube 재생 중 DPAD_CENTER: **안 멈춤**(AudioTrack started 유지, 2회). 키는 도착함: TV에 `virtual-remote`(/dev/input/event3) 장치가 생기고 `EV_KEY KEY_SELECT DOWN`/`UP`이 같은 시각(누름 시간 0). 연결 직후 바로 보낸 첫 시도는 가상 장치 준비 전이라 KeyEvent가 안 남음 → 연결 뒤 2초쯤 기다려야 함.
+  → TV 자체 리모컨 서비스 키로도 SmartTube는 안 멈추므로, 실제 리모컨은 다른 키(스캔코드·누름 시간·장치) 가능성. 실제 리모컨 비교(보류)가 필요.
+- 수신기와 다른 점(원인 후보, 확인 안 됨):
+  1. 클라이언트 인증서: 라이브러리 = 자체 서명, `CN=<클라이언트 이름>`, **Basic Constraints CA:TRUE, pathlen:0**, RSA 2048, sha256WithRSA, 유효 10년. 수신기 1.5 = `CN=atvremote`, **CA 아님**. TV가 6466에서 `checkClientTrusted`(trust anchor 검색)를 하므로 CA:TRUE 여부가 유력 후보.
+  2. 접속 주소: 라이브러리는 LAN(192.168.0.13 → 192.168.0.118). 수신기는 TV 자신(127.0.0.1 / 192.168.0.118).
+  3. 페어링 TLS 암호: 라이브러리 TLS_AES_256_GCM_SHA384, 수신기 TLS_AES_128_GCM_SHA256.
+- 남은 것: TV에 페어링된 클라이언트 "AM01 atvtest", "AM01 atvtest2" 두 개가 등록돼 있음(인증서는 `~/atvtest/work*/`). 정리: SmartTube 일시정지, 키보드 T_IME, KeyIme 비활성, 디버깅 켬. 마지막 `info`: `ok sdk=30 adb=ready atv=off ime=off keys=adb version=1.5`
