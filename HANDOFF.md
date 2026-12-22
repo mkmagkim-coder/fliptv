@@ -186,3 +186,18 @@ TV 주소는 집 공유기 기준(지난번 192.168.0.118). 결과는 항목마�
    - 대조(같은 날 13:40:42, AM01에서 클라이언트 인증서 없이 `openssl s_client -connect 192.168.0.118:6466`): TV가 서버 인증서를 보내 핸드셰이크가 진행되고 TV logcat에 `ConnectedClients: Client 192.168.0.13:33788 connecting` → `PacketReaderThread: Communication starting` → `TcpClient: Incoming connection from unknown device` → `connecting failure`가 찍힘. 즉 다른 기기발 연결은 모르는 기기여도 TV 처리기까지 들어오는데, TV 자신에서 온 연결은 그 전에 버려짐.
 4. 정리 **됨**: `adb on`, 키보드 T_IME 그대로, SmartTube 재생 멈춤(AudioTrack idle).
    - 마지막 `info`: `ok sdk=30 adb=ready atv=needs-pair ime=off keys=adb version=1.7`
+
+## TV 원격 켜기 시험 (2026-12-23 06:11~06:19 KST, AM01 Wi-Fi 192.168.0.13 → 거실 TCL TV 192.168.0.118)
+- **결론: 깊은 대기에 들어간 TV는 AM01에서 켜지지 않음.** adb WAKEUP·리모컨 서비스 POWER·Wake-on-LAN(브로드캐스트·직접) 모두 안 됨. 대기 진입 뒤 약 40초~1분 안에는 네트워크가 살아 있어(ping·5555·6466·8765 열림) 그 사이엔 켤 수 있을 가능성이 있으나 시험 못 함.
+1. 시험 시작 때 상태: TV는 **켜져 있었음**(`mWakefulness=Awake`, `Display Power: state=ON`, 화면 씨네탭 TV). ping 응답, 5555·6466·6467·8765 모두 열림, adb 연결됨.
+   - 관련 설정·속성(바꾸지 않음): `hdmi_control_auto_wakeup_enabled=1`, `wifi_wakeup_enabled=0`(안드로이드 "Wi-Fi 자동 켜기", WoL과는 별개로 보임), `wifi_sleep_policy=2`, `standby_save_bootsource=0`, `secure: screensaver_activate_on_sleep=1`, `sleep_timeout=-1`, `ro.config.fastboot=on`, `persist.tcl.totalstrtimes=399`, `sys.tcl.powerstatus=wakeup`, `sys.tcl.cec.standby=false`, `mLastSleepReason=power_button`.
+   - `settings list global/secure/system`에서 WoL·"네트워크 대기"·"LAN으로 켜기"에 해당하는 이름은 찾지 못함(TCL 자체 설정 앱 안에 있을 수 있음, 확인 못 함).
+2. `input keyevent KEYCODE_SLEEP`(06:11:52) → 5초 뒤 `mWakefulness=Asleep`, `Display Power: state=OFF`, `sys.tcl.powerstatus=suspend`.
+   - 30초마다: 06:12:35 ping·5555·6466·8765 **열림**(adb도 Asleep 응답) → 06:13:13부터 ping·포트 전부 **닫힘**, `adb: device offline` → 06:15:37 `device not found`. 즉 대기 약 40초~1분 뒤 네트워크까지 꺼짐(STR 대기).
+3. 깊은 대기 상태에서 켜기 시험(각각 뒤 ping 확인):
+   - adb `KEYCODE_WAKEUP`: **안 됨** — `adb connect` → `failed to connect to '192.168.0.118:5555': No route to host`.
+   - androidtvremote2 POWER(기존 페어링 인증서 ~/atvtest/work): **안 됨** — `Couldn't connect to 192.168.0.118:6466. Error: [Errno 113] Connect call failed`.
+   - Wake-on-LAN(MAC 84:C8:A0:5B:9E:72): **안 됨** — 192.168.0.255:9/7, 255.255.255.255:9로 3번씩, 이어서 192.168.0.118:9로 직접 3번. 각 60초·40초 동안 ping 무응답. AM01 ARP도 `192.168.0.118 FAILED/INCOMPLETE`.
+   - 참고: AM01과 TV 모두 Wi-Fi. Wi-Fi 쪽 WoL(WoWLAN)은 TV·공유기 지원이 필요해 흔히 안 됨. 유선 LAN 연결이나 TV 설정의 네트워크 대기 기능이 있으면 결과가 달라질 수 있음(확인 못 함).
+4. TV 설정 변경 없음.
+5. 끝 상태: TV **대기**(06:19 KST, ping 무응답). 시험 시작 때는 켜져 있었지만, 요청대로 대기 상태로 둠.
