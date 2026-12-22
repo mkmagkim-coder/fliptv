@@ -56,6 +56,7 @@ public class RemoteService extends AccessibilityService {
     public static final int UDP_PORT = 8766;
     static volatile RemoteService instance;
     static volatile String lastClient = "";
+    private Adb adb;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private WindowManager wm;
@@ -79,6 +80,8 @@ public class RemoteService extends AccessibilityService {
     @Override protected void onServiceConnected() {
         instance = this;
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+        adb = new Adb(this);
+        if (prefs(this).getBoolean("adb", false)) adb.start();
         running = true;
         try {
             WifiManager wifi = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
@@ -128,6 +131,7 @@ public class RemoteService extends AccessibilityService {
         try { if (screenLock != null && screenLock.isHeld()) screenLock.release(); } catch (Exception ignored) {}
         try { if (cursor != null) wm.removeView(cursor); } catch (Exception ignored) {}
         try { if (frame != null) wm.removeView(frame); } catch (Exception ignored) {}
+        try { if (adb != null) adb.stop(); } catch (Exception ignored) {}
         try { if (keepOn != null) wm.removeView(keepOn); } catch (Exception ignored) {}
         super.onDestroy();
     }
@@ -219,6 +223,10 @@ public class RemoteService extends AccessibilityService {
         }
     }
 
+    private String versionName() {
+        try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (Exception e) { return "?"; }
+    }
+
     static String deviceName() { return Build.MANUFACTURER + " " + Build.MODEL; }
 
     private void serve(Socket s) {
@@ -271,6 +279,8 @@ public class RemoteService extends AccessibilityService {
             case "clicktext": return clickText(arg);
             case "cursor": onMain(new Runnable() { public void run() { centerCursor(); } }); return "ok";
             case "wake": return "ok";
+            case "info": return "ok sdk=" + Build.VERSION.SDK_INT + " adb=" + adb.state + " version=" + versionName();
+            case "adb": return adbCmd(arg);
             default: return "err unknown command";
         }
     }
@@ -292,8 +302,30 @@ public class RemoteService extends AccessibilityService {
             case "lock": a = 8; break;           // GLOBAL_ACTION_LOCK_SCREEN
             default: return "err unknown key";
         }
+        if (Build.VERSION.SDK_INT < 33 && adb.ready()) {
+            int code = keyCode(k);
+            if (code > 0) { adb.run("input keyevent " + code); return "ok"; }
+        }
         if (a >= 16 && a <= 20 && Build.VERSION.SDK_INT < 33) return dpadFallback(k);
         return performGlobalAction(a) ? "ok" : "err action refused";
+    }
+
+    /** Android key codes for the keys the D-pad fallback can't press. */
+    private static int keyCode(String k) {
+        switch (k) {
+            case "up": return 19; case "down": return 20; case "left": return 21; case "right": return 22;
+            case "ok": case "center": return 23; case "back": return 4; case "home": return 3; case "recents": return 187;
+            default: return 0;
+        }
+    }
+
+    /** "adb on|off|status": the TV's own network debugging, used for real keys and touches. */
+    private String adbCmd(String arg) {
+        switch (arg) {
+            case "on": prefs(this).edit().putBoolean("adb", true).apply(); adb.start(); return "ok " + adb.state;
+            case "off": prefs(this).edit().putBoolean("adb", false).apply(); adb.stop(); return "ok off";
+            default: return "ok " + adb.state;
+        }
     }
 
     /**
@@ -542,6 +574,11 @@ public class RemoteService extends AccessibilityService {
         Path p = new Path();
         p.moveTo(x, y);
         if (gesture(p, ms)) return "ok";
+        if (adb.ready()) {
+            int ix = Math.round(x), iy = Math.round(y);
+            adb.run(ms >= 500 ? "input swipe " + ix + " " + iy + " " + ix + " " + iy + " " + ms : "input tap " + ix + " " + iy);
+            return "ok";
+        }
         // Some TVs refuse injected touches: press the on-screen item under the point instead.
         AccessibilityNodeInfo n = nodeAt((int) x, (int) y, false);
         if (n == null) return "err nothing under cursor";
@@ -614,6 +651,7 @@ public class RemoteService extends AccessibilityService {
         float ex = clamp(x - dx, 1, m.widthPixels - 2), ey = clamp(y - dy, 1, m.heightPixels - 2);
         Path p = new Path(); p.moveTo(x, y); p.lineTo(ex, ey);
         if (gesture(p, 250)) return "ok";
+        if (adb.ready()) { adb.run("input swipe " + Math.round(x) + " " + Math.round(y) + " " + Math.round(ex) + " " + Math.round(ey) + " 250"); return "ok"; }
         String dir = Math.abs(dy) >= Math.abs(dx) ? (dy > 0 ? "down" : "up") : (dx > 0 ? "right" : "left");
         return scrollAction((int) x, (int) y, dir);
     }
@@ -630,6 +668,13 @@ public class RemoteService extends AccessibilityService {
             default: return "err direction";
         }
         if (gesture(p, 300)) return "ok";
+        if (adb.ready()) {
+            int cx2 = (int) (w / 2), cy2 = (int) (h / 2), dx = (int) (w * 0.3f), dy = (int) (h * 0.25f);
+            int[] e = d.equals("down") ? new int[]{cx2, cy2 + dy, cx2, cy2 - dy} : d.equals("up") ? new int[]{cx2, cy2 - dy, cx2, cy2 + dy}
+                    : d.equals("right") ? new int[]{cx2 + dx, cy2, cx2 - dx, cy2} : new int[]{cx2 - dx, cy2, cx2 + dx, cy2};
+            adb.run("input swipe " + e[0] + " " + e[1] + " " + e[2] + " " + e[3] + " 300");
+            return "ok";
+        }
         return scrollAction((int) (w / 2), (int) (h / 2), d);
     }
 

@@ -57,6 +57,7 @@ public class MainActivity extends Activity implements Conn.Listener {
     private final TextView[] segs = new TextView[3];
     private final View[] panels = new View[3];
     private LinearLayout appRow;
+    private View adbBanner;
 
     // connect screen
     private View connectView;
@@ -221,6 +222,9 @@ public class MainActivity extends Activity implements Conn.Listener {
         tap(gear, new Runnable() { public void run() { settings(); } });
         top.addView(gear, lp(dp(44), dp(44)));
         c.addView(top, lp(-1, dp(44)));
+        adbBanner = buildAdbBanner();
+        adbBanner.setVisibility(View.GONE);
+        c.addView(adbBanner, lp(-1, -2));
 
         // voice
         LinearLayout voice = col(8);
@@ -585,6 +589,7 @@ public class MainActivity extends Activity implements Conn.Listener {
             String name = friendly(prefs.getString("name", prefs.getString("host", "")));
             if (ok) {
                 setChip(true, name + " · 연결됨");
+                checkInfo();
                 if (connectView.getVisibility() == View.VISIBLE) hideConnect();
             } else if (text.startsWith("연결 끊김")) {
                 setChip(false, name + " · 다시 연결 중");
@@ -593,6 +598,103 @@ public class MainActivity extends Activity implements Conn.Listener {
                 if (connectView.getVisibility() == View.VISIBLE && text.startsWith("연결 실패"))
                     connectDesc.setText(name + "에 연결하지 못했어요. TV에서 수신기가 켜져 있는지 봐 주세요.");
             }
+        }});
+    }
+
+    // ================================================================== TV debugging (real keys on Android 12 and older)
+    private View buildAdbBanner() {
+        LinearLayout b = col(10);
+        b.setPadding(dp(16), dp(14), dp(16), dp(14));
+        GradientDrawable bg = shape(CARD, 18);
+        bg.setStroke(dp(2), ACCENT);
+        b.setBackground(bg);
+        b.addView(text("진짜 방향키 켜기", 16, TEXT, true));
+        TextView t = text("이 TV는 안드로이드 12 이하라 넷플릭스·홈 화면에선 방향키가 안 먹을 수 있어요. TV 디버깅에 한 번 연결해 두면 진짜 리모컨처럼 눌러요.", 13, SUB, false);
+        t.setLineSpacing(0, 1.25f);
+        b.addView(t);
+        LinearLayout r = row(10);
+        LinearLayout how = button(null, "켜는 방법", ACCENT, INK, 20, 14);
+        tap(how, new Runnable() { public void run() { adbGuide(); } });
+        r.addView(how, weighted(40));
+        LinearLayout later = button(null, "나중에", CARD2, TEXT, 20, 14);
+        tap(later, new Runnable() { public void run() { adbBanner.setVisibility(View.GONE); prefs.edit().putBoolean("adbLater", true).apply(); } });
+        r.addView(later, weighted(40));
+        b.addView(r, lp(-1, dp(40)));
+        return b;
+    }
+
+    /** Asks the receiver for its Android version and debugging state; shows the banner when it would help. */
+    private void checkInfo() {
+        new Thread(new Runnable() { public void run() {
+            final String r = conn.callBlocking("info");
+            ui.post(new Runnable() { public void run() {
+                if (!r.startsWith("ok ")) { adbBanner.setVisibility(View.GONE); return; }   // older receiver
+                int sdk = 99; String state = "";
+                for (String part : r.substring(3).split(" ")) {
+                    if (part.startsWith("sdk=")) try { sdk = Integer.parseInt(part.substring(4)); } catch (NumberFormatException ignored) {}
+                    if (part.startsWith("adb=")) state = part.substring(4);
+                }
+                prefs.edit().putInt("tvSdk", sdk).apply();
+                boolean show = sdk < 33 && !"ready".equals(state) && !"connecting".equals(state) && !prefs.getBoolean("adbLater", false);
+                adbBanner.setVisibility(show ? View.VISIBLE : View.GONE);
+            }});
+        }}).start();
+    }
+
+    private void adbGuide() {
+        LinearLayout box = col(10);
+        box.setPadding(dp(22), dp(8), dp(22), 0);
+        TextView steps = new TextView(this);
+        steps.setTextSize(14);
+        steps.setLineSpacing(0, 1.3f);
+        steps.setText("TV에서 한 번만 하면 돼요.\n\n"
+                + "1. TV 설정 › 기기 환경설정 › 정보에서 '빌드'를 7번 눌러 개발자 모드를 켜요.\n"
+                + "2. 기기 환경설정 › 개발자 옵션에서 'USB 디버깅'을 켜요. '네트워크 디버깅'이나 'ADB 디버깅'이 있으면 그것도 켜요.\n"
+                + "3. 아래 '연결하기'를 누르면 TV에 '디버깅을 허용할까요?' 창이 떠요. TV 리모컨으로 '이 컴퓨터에서 항상 허용'을 체크하고 '허용'을 눌러요.");
+        box.addView(steps);
+        final TextView status = new TextView(this);
+        status.setTextSize(14);
+        status.setTypeface(Typeface.DEFAULT_BOLD);
+        status.setPadding(0, dp(6), 0, dp(4));
+        box.addView(status);
+        final AlertDialog d = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("TV 디버깅 연결").setView(box)
+                .setPositiveButton("연결하기", null).setNegativeButton("닫기", null).create();
+        final boolean[] open = {true};
+        d.setOnDismissListener(new DialogInterface.OnDismissListener() { public void onDismiss(DialogInterface x) { open[0] = false; } });
+        d.setOnShowListener(new DialogInterface.OnShowListener() { public void onShow(DialogInterface x) {
+            d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+                status.setText("연결 중…");
+                new Thread(new Runnable() { public void run() {
+                    String r = conn.callBlocking("adb on");
+                    if (r.startsWith("err")) { showAdbState(status, "old"); return; }
+                    String last = "";
+                    for (int i = 0; i < 60 && open[0]; i++) {
+                        try { Thread.sleep(2000); } catch (InterruptedException e) { return; }
+                        String st = conn.callBlocking("adb status");
+                        st = st.startsWith("ok ") ? st.substring(3).trim() : "error";
+                        if (!st.equals(last)) { showAdbState(status, st); last = st; }
+                        if (st.equals("ready") || st.equals("denied") || st.equals("no-port")) break;
+                    }
+                }}).start();
+            }});
+        }});
+        d.show();
+    }
+
+    private void showAdbState(final TextView status, final String st) {
+        ui.post(new Runnable() { public void run() {
+            String m;
+            switch (st) {
+                case "ready": m = "연결됐어요. 이제 넷플릭스와 홈 화면에서도 진짜 방향키로 눌러요."; adbBanner.setVisibility(View.GONE); break;
+                case "needs-allow": m = "TV 화면에 허용 창이 떴어요. TV 리모컨으로 '항상 허용'을 체크하고 '허용'을 눌러 주세요."; break;
+                case "no-port": m = "TV의 네트워크 디버깅이 꺼져 있어요. 2번을 확인해 주세요. TV를 다시 켠 뒤 꺼지는 TV라면, AM01에서 adb tcpip 5555를 한 번 실행하면 다시 켜져요."; break;
+                case "denied": m = "TV에서 허용하지 않았어요. 다시 하려면 연결하기를 눌러 주세요."; break;
+                case "old": m = "TV의 수신기가 옛 버전이에요. 수신기 1.3 이상으로 업데이트해 주세요."; break;
+                case "connecting": m = "연결 중…"; break;
+                default: m = "연결하지 못했어요. 잠시 뒤 다시 눌러 주세요.";
+            }
+            status.setText(m);
         }});
     }
 
@@ -784,6 +886,7 @@ public class MainActivity extends Activity implements Conn.Listener {
                     prefs.edit().putString("apiKey", key.getText().toString().trim())
                             .putString("model", g.getCheckedRadioButtonId() == sonnet.getId() ? SONNET : HAIKU).apply();
                 }})
+                .setNeutralButton("TV 디버깅", new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) { adbGuide(); } })
                 .setNegativeButton("취소", null).show();
     }
 

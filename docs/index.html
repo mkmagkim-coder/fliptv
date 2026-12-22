@@ -40,7 +40,7 @@
     <a class="btn ghost" href="../apk/fliptv-receiver.apk">수신기 APK 받기</a>
     <a class="btn ghost" href="../CHANGELOG.md">업데이트 기록</a>
   </div>
-  <nav class="toc"><a href="#how">어떻게 동작하나</a><a href="#install">설치</a><a href="#use">쓰는 법</a><a href="#voice">말로 조작</a><a href="#android">안드로이드 버전</a><a href="#trouble">안 될 때</a></nav>
+  <nav class="toc"><a href="#how">어떻게 동작하나</a><a href="#install">설치</a><a href="#use">쓰는 법</a><a href="#voice">말로 조작</a><a href="#android">안드로이드 버전</a><a href="#adb">진짜 방향키 켜기</a><a href="#trouble">안 될 때</a></nav>
 
   <h2 id="how">어떻게 동작하나</h2>
   <div class="grid">
@@ -103,8 +103,18 @@ adb shell settings put secure accessibility_enabled 1</pre>
   <table>
     <tr><th>수신기를 깐 기기</th><th>방향키 동작</th></tr>
     <tr><td>안드로이드 13 이상</td><td>진짜 방향키를 눌러요. 모든 앱에서 TV 리모컨과 같아요.</td></tr>
-    <tr><td>안드로이드 8~12 (예: 안드로이드 11 TV)</td><td>화면 항목을 직접 골라 옮기고, 고른 항목에 노란 테두리를 그려요. 게임이나 화면을 직접 그리는 일부 영상 플레이어 버튼에선 안 먹을 수 있어요.</td></tr>
+    <tr><td>안드로이드 8~12 (예: 안드로이드 11 TV)</td><td>TV 디버깅을 연결하면 진짜 방향키를 눌러요. 연결 전에는 화면 항목을 직접 골라 옮기고 노란 테두리를 그리는데, 넷플릭스·TV 홈·게임에선 안 먹을 수 있어요.</td></tr>
   </table>
+
+  <h2 id="adb">진짜 방향키 켜기 (안드로이드 12 이하 TV)</h2>
+  <p>안드로이드 12 이하에서는 접근성 권한만으로 진짜 키를 누를 수 없어서, 넷플릭스나 TV 홈 화면처럼 화면 정보를 숨기는 곳에선 방향키가 안 먹어요. TV 자체의 디버깅 기능에 수신기를 한 번 연결해 두면 진짜 리모컨처럼 눌러요. 터치가 막힌 TV에서 클릭·스크롤도 같이 해결돼요.</p>
+  <ol>
+    <li>TV 설정 › 기기 환경설정 › 정보에서 <b>빌드</b>를 7번 눌러 개발자 모드를 켜요.</li>
+    <li>기기 환경설정 › 개발자 옵션에서 <b>USB 디버깅</b>을 켜요. <b>네트워크 디버깅</b>이나 <b>ADB 디버깅</b>이 있으면 그것도 켜요.</li>
+    <li>리모컨 앱 위쪽의 <b>진짜 방향키 켜기 › 켜는 방법 › 연결하기</b>를 눌러요(설정 › TV 디버깅에서도 열려요).</li>
+    <li>TV에 뜬 허용 창에서 TV 리모컨으로 <b>이 컴퓨터에서 항상 허용</b>을 체크하고 <b>허용</b>을 눌러요.</li>
+  </ol>
+  <p class="sub">TV를 껐다 켜면 네트워크 디버깅이 꺼지는 TV도 있어요. 그럴 땐 컴퓨터에서 <code>adb connect TV주소:5555</code> 뒤 <code>adb tcpip 5555</code>를 한 번 실행하면 다시 켜져요. 디버깅이 켜져 있으면 같은 와이파이의 기기가 TV에 연결을 요청할 수 있으니, 낯선 허용 창이 뜨면 거부하세요.</p>
 
   <h2 id="trouble">안 될 때</h2>
   <ul>
