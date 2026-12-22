@@ -32,3 +32,39 @@ TV 주소는 집 공유기 기준(지난번 192.168.0.118). 결과는 항목마�
    - 사용자에게 TV 실제 리모컨 확인키를 한 번 눌러 달라고 하고, 바로 `adb shell dumpsys input | grep -A12 RecentQueue`(없으면 `getevent -lt` 켜 둔 채 눌러 달라고 하기)로 진짜 키의 keyCode·source·deviceId·scanCode·누름 시간 적기.
    - 우리 키 각각 한 번씩: `rawkey adb keyboard 23`, `rawkey adb dpad 23`, `rawkey adb gamepad 23`, `rawkey adb dpad 66`, (`ime set` 후) `rawkey ime 23 0`, `rawkey ime 23 120 dpad`, (A가 되면) `rawkey atv 23`. 각각 멈췄는지.
 3. 정리: 키보드 원래 값으로, 키 입력 비활성, 디버깅은 시작 때처럼.
+
+## 1.5 실측 결과 (2026-12-22, AM01 → 거실 TCL TV, 안드로이드 11)
+0. 설치 **됨**: `adb install -r` 성공, 접근성 껐다 켬, `info` version=1.5. 시작 상태 `adb=ready keys=adb`, 원래 키보드 `com.tcl.inputmethod.international/.T_IME`.
+1. 시도 A(TV 리모컨 서비스) **안 됨**: `adb off` → `atv forget` → `atv pair`(코드 B4CE17, screencap으로 읽음) → `atv code` → 5초마다 status: checking-code → connecting(약 50초) → **needs-pair**.
+   - `atv log` 핵심:
+     ```
+     12:55:28.287 pair: open 6467
+     12:55:29.065 pair: connected 127.0.0.1 TLSv1.3
+     12:55:29.215 pair: code shown on TV
+     12:55:44.032 pair: secret answer status 200 fields [1, 2, 41]
+     12:55:46.604 open 127.0.0.1:6466 tls SSLHandshakeException: connection closed / EOFException: connection closed
+     12:55:46.612 open 127.0.0.1:6466 tls1.2 SSLHandshakeException: connection closed / EOFException: connection closed
+     12:55:46.619 open 192.168.0.118:6466 tls SocketException: Connection reset
+     12:55:46.625 open 192.168.0.118:6466 tls1.2 SocketException: Connection reset
+     12:55:46.626 link: refused 1/10
+     … (5초 간격, 2~10회째 모두 같은 4줄: 127.0.0.1/LAN × TLS1.3/1.2 → SSLHandshakeException connection closed, 가끔 Connection reset)
+     12:56:32.587 link: refused 10/10
+     ```
+   - 같은 시각 TV logcat(AtvRemote·keystore·ssl):
+     ```
+     12:55:29.068 I/AtvRemote.TcpPairingServer(2189): New client connected: /127.0.0.1:52184 (TLSv1.3 TLS_AES_128_GCM_SHA256)
+     12:55:44.019 W/KeyStore(2189): KeyStore exception
+     12:55:44.019 W/KeyStore(2189): android.os.ServiceSpecificException:  (code 7)
+       at android.security.keystore.AndroidKeyStoreSpi.engineGetCertificate(AndroidKeyStoreSpi.java:160)
+       at java.security.KeyStore.getCertificate(KeyStore.java:1120)
+       at cde.c(PG:100) / bun.a(PG:395) / cdi.run(PG:408)
+     ```
+   - 해석: 페어링(6467)은 TV가 200으로 받아 줌. 그 순간 리모컨 서비스가 키스토어에서 인증서를 못 찾음(code 7 = KEY_NOT_FOUND). 이후 6466 접속은 TV logcat에 한 줄도 안 남고 TLS 핸드셰이크 중 끊김 → TV가 우리 클라이언트 인증서를 등록하지 못한 것으로 보임. (1.4 때는 코드 입력 1초 뒤 `keystore: del USRPKEY/USRSKEY/USRCERT/CACERT_atvremote-593b771f`가 찍혔고, 이번엔 del 줄 없음.)
+   - keys=atv 키 시험, 재시작 뒤 재연결, `rawkey atv 23`: 진행 불가(확인 못 함).
+2. SmartTube 재생 중 일시정지(매번 재생 중·조작 메뉴 사라진 뒤 7초 대기 후 1회, AudioTrack 상태로 판정): **7가지 모두 안 멈춤**(답은 전부 ok)
+   - `rawkey adb keyboard 23` / `adb dpad 23` / `adb gamepad 23` / `adb dpad 66` → started 유지
+   - `rawkey ime 23 0` / `ime 23 120 dpad` / `ime 23 120 keyboard`(추가) → started 유지
+   - 참고: `media playpause`는 멈춤.
+   - 실제 리모컨 확인키 비교: **보류(사용자 귀가 후)**. 입력 장치 후보: `rtk_keypad`(/dev/input/event1, deviceId 1), `mtkinp`(/dev/input/event0, deviceId 65534), 그 밖에 `virtual-search`(event2, 74). 다음엔 `adb shell getevent -lt` 켠 채 리모컨 확인키 1회 → `dumpsys input | grep -A24 RecentQueue`로 keyCode·source·deviceId·scanCode·누름 시간 기록.
+3. 정리 **됨**: 키보드 T_IME 복귀, KeyIme 비활성(enabled_input_methods=T_IME만), 디버깅 켬, SmartTube 일시정지.
+   - 마지막 `info`: `ok sdk=30 adb=ready atv=needs-pair ime=off keys=adb version=1.5`
