@@ -149,3 +149,40 @@ TV 주소는 집 공유기 기준(지난번 192.168.0.118). 결과는 항목마�
    - 6466에서 그 줄이 찍히고 인증서를 보냈는데도 끊기면 → "TV가 자기 기기발 연결을 막음"으로 판정.
    - 6466에서 그 줄이 아예 없으면(요청 전에 끊김) → 역시 TV 쪽 차단으로 판정. 같은 시각 TV logcat 적기.
 4. 정리: `adb on`, 키보드 T_IME 그대로, SmartTube 일시정지. 결과는 이 파일 맨 아래 "1.7 실측 결과"로 적고 main에 push.
+
+## 1.7 실측 결과 (2026-12-22, AM01 → 거실 TCL TV)
+- **판정: TV가 자기 기기발 연결을 막음.** 6466에서는 인증서 요청(`tls: TV asks for a client certificate`) 전에 끊김.
+0. 설치 **됨**: `adb install -r`, 접근성 껐다 켬, `info` version=1.7.
+1. 페어링·연결 **안 됨**: 코드 FE5730(screencap) → checking-code → connecting(30초 넘게) → **needs-pair**. 30초 시점 `info`: `ok sdk=30 adb=off atv=connecting ime=off keys=fallback version=1.7`.
+2. keys=atv 키 시험·재시작 재연결: 진행 불가(확인 못 함).
+3. `atv log` 전체(58줄, 5~10회째 반복부 생략):
+   ```
+   13:38:57.196 pair: open 6467
+   13:38:57.295 cert: CN=atvremote CA=true from Mon Dec 21 13:29:47 GMT+09:00 2026 sig SHA256withRSA
+   13:38:57.431 tls: TV asks for a client certificate, key types [EC, RSA], issuers []
+   13:38:57.466 tls: 127.0.0.1:6467 TLSv1.3 TLS_AES_128_GCM_SHA256 sent our certificate: true
+   13:38:57.467 pair: connected 127.0.0.1 TLSv1.3
+   13:38:57.663 pair: code shown on TV
+   13:39:14.029 pair: secret answer status 200 fields [1, 2, 41]
+   13:39:16.715 open 127.0.0.1:6466 tls SSLHandshakeException: connection closed / EOFException: connection closed
+   13:39:16.796 open 127.0.0.1:6466 tls1.2 SSLHandshakeException: connection closed / EOFException: connection closed
+   13:39:16.935 open 192.168.0.118:6466 tls SSLHandshakeException: connection closed / EOFException: connection closed
+   13:39:16.998 open 192.168.0.118:6466 tls1.2 SSLHandshakeException: connection closed / EOFException: connection closed
+   13:39:16.999 link: refused 1/10
+   … (13:39:22 ~ 13:40:02, 5초 간격 같은 4줄씩)
+   13:40:02.348 link: refused 10/10
+   ```
+   - "TV asks for a client certificate" 줄: **6467(페어링)에서만 1번**. 6466에서는 40번 시도 모두 **안 찍힘** → 인증서 요청 전에 끊김.
+   - issuers 목록: `[]`(빈 목록), key types `[EC, RSA]` (6467).
+   - "sent our certificate": **true** (6467). 6466은 그 단계까지 못 감.
+   - 같은 시각 TV logcat:
+     ```
+     13:38:57.490 I/AtvRemote.TcpPairingServer: New client connected: /127.0.0.1:52464 (TLSv1.3 TLS_AES_128_GCM_SHA256)
+     13:39:14.002~ W/KeyStore: KeyStore exception (code 7) ×여러 번
+     13:39:14.007 D/AtvRemote.KeyStoreManager: Deleting entry for atvremote-1313ad8d + (CN=atvremote)
+     13:39:14.008 I/keystore: del USRPKEY/USRSKEY/USRCERT/CACERT_atvremote-1313ad8d 10025
+     ```
+     수신기의 6466 시도(127.0.0.1·192.168.0.118 모두)에 대한 AtvRemote 줄은 **0줄**.
+   - 대조(같은 날 13:40:42, AM01에서 클라이언트 인증서 없이 `openssl s_client -connect 192.168.0.118:6466`): TV가 서버 인증서를 보내 핸드셰이크가 진행되고 TV logcat에 `ConnectedClients: Client 192.168.0.13:33788 connecting` → `PacketReaderThread: Communication starting` → `TcpClient: Incoming connection from unknown device` → `connecting failure`가 찍힘. 즉 다른 기기발 연결은 모르는 기기여도 TV 처리기까지 들어오는데, TV 자신에서 온 연결은 그 전에 버려짐.
+4. 정리 **됨**: `adb on`, 키보드 T_IME 그대로, SmartTube 재생 멈춤(AudioTrack idle).
+   - 마지막 `info`: `ok sdk=30 adb=ready atv=needs-pair ime=off keys=adb version=1.7`
