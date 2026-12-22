@@ -609,12 +609,12 @@ public class MainActivity extends Activity implements Conn.Listener {
         bg.setStroke(dp(2), ACCENT);
         b.setBackground(bg);
         b.addView(text("진짜 방향키 켜기", 16, TEXT, true));
-        TextView t = text("이 TV는 안드로이드 12 이하라 넷플릭스·홈 화면에선 방향키가 안 먹을 수 있어요. TV 디버깅에 한 번 연결해 두면 진짜 리모컨처럼 눌러요.", 13, SUB, false);
+        TextView t = text("이 TV는 안드로이드 12 이하라 넷플릭스·홈 화면에선 방향키가 안 먹을 수 있어요. 세 가지 방법 중 하나를 한 번 켜 두면 진짜 리모컨처럼 눌러요.", 13, SUB, false);
         t.setLineSpacing(0, 1.25f);
         b.addView(t);
         LinearLayout r = row(10);
         LinearLayout how = button(null, "켜는 방법", ACCENT, INK, 20, 14);
-        tap(how, new Runnable() { public void run() { adbGuide(); } });
+        tap(how, new Runnable() { public void run() { keysMenu(); } });
         r.addView(how, weighted(40));
         LinearLayout later = button(null, "나중에", CARD2, TEXT, 20, 14);
         tap(later, new Runnable() { public void run() { adbBanner.setVisibility(View.GONE); prefs.edit().putBoolean("adbLater", true).apply(); } });
@@ -629,16 +629,161 @@ public class MainActivity extends Activity implements Conn.Listener {
             final String r = conn.callBlocking("info");
             ui.post(new Runnable() { public void run() {
                 if (!r.startsWith("ok ")) { adbBanner.setVisibility(View.GONE); return; }   // older receiver
-                int sdk = 99; String state = "";
+                int sdk = 99; String state = "", keys = null;
                 for (String part : r.substring(3).split(" ")) {
                     if (part.startsWith("sdk=")) try { sdk = Integer.parseInt(part.substring(4)); } catch (NumberFormatException ignored) {}
                     if (part.startsWith("adb=")) state = part.substring(4);
+                    if (part.startsWith("keys=")) keys = part.substring(5);
                 }
                 prefs.edit().putInt("tvSdk", sdk).apply();
-                boolean show = sdk < 33 && !"ready".equals(state) && !"connecting".equals(state) && !prefs.getBoolean("adbLater", false);
+                boolean real = keys != null ? !"fallback".equals(keys) : ("ready".equals(state) || "connecting".equals(state));
+                boolean show = sdk < 33 && !real && !prefs.getBoolean("adbLater", false);
                 adbBanner.setVisibility(show ? View.VISIBLE : View.GONE);
             }});
         }}).start();
+    }
+
+    /** Three ways to get real keys on Android 12 and older; the receiver uses the first one that works. */
+    private void keysMenu() {
+        final String[] items = {
+                "TV 리모컨 서비스 (추천, 디버깅 필요 없음)\nTV에 뜨는 코드 6자리를 한 번 넣으면 돼요",
+                "플립TV 키 입력 (TV 키보드로 고르기)\n홈 화면 말고 앱 안의 방향키·확인을 진짜로 눌러요",
+                "TV 디버깅 (개발자 옵션)\n가장 확실해요. 터치·스크롤까지 돼요" };
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("진짜 방향키 켜기")
+                .setItems(items, new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) {
+                    if (w == 0) atvGuide(); else if (w == 1) imeGuide(); else adbGuide();
+                }})
+                .setNegativeButton("닫기", null).show();
+    }
+
+    private TextView guideText(String s) {
+        TextView t = new TextView(this);
+        t.setTextSize(14);
+        t.setLineSpacing(0, 1.3f);
+        t.setText(s);
+        return t;
+    }
+
+    private TextView guideStatus() {
+        TextView t = new TextView(this);
+        t.setTextSize(14);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setPadding(0, dp(6), 0, dp(4));
+        return t;
+    }
+
+    private void say(final TextView t, final String m) { ui.post(new Runnable() { public void run() { t.setText(m); } }); }
+
+    private static String stateOf(String r) { return r.startsWith("ok ") ? r.substring(3).trim() : r.startsWith("err unknown") ? "old" : "error"; }
+
+    /** The TV's own remote service: the TV shows a code, the user types it here. */
+    private void atvGuide() {
+        LinearLayout box = col(10);
+        box.setPadding(dp(22), dp(8), dp(22), 0);
+        box.addView(guideText("구글 TV 앱이 쓰는 TV 자체 리모컨 기능에 붙어요. 개발자 옵션은 필요 없어요.\n\n"
+                + "1. '코드 받기'를 누르면 TV 화면에 코드 6자리가 떠요.\n"
+                + "2. 그 코드를 아래 칸에 넣고 '확인'을 눌러요."));
+        final EditText code = new EditText(this);
+        code.setHint("TV에 뜬 코드 6자리");
+        code.setSingleLine(true);
+        code.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        code.setFilters(new android.text.InputFilter[]{ new android.text.InputFilter.LengthFilter(6) });
+        code.setEnabled(false);
+        box.addView(code);
+        final TextView status = guideStatus();
+        box.addView(status);
+        final AlertDialog d = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("TV 리모컨 서비스 연결").setView(box)
+                .setPositiveButton("코드 받기", null).setNegativeButton("닫기", null).create();
+        final boolean[] open = {true}, waitingCode = {false};
+        d.setOnDismissListener(new DialogInterface.OnDismissListener() { public void onDismiss(DialogInterface x) { open[0] = false; } });
+        d.setOnShowListener(new DialogInterface.OnShowListener() { public void onShow(DialogInterface x) {
+            final android.widget.Button pos = d.getButton(AlertDialog.BUTTON_POSITIVE);
+            pos.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+                final String typed = code.getText().toString().trim().toUpperCase(Locale.ROOT);
+                if (waitingCode[0] && typed.length() != 6) { status.setText("코드 6자리를 넣어 주세요."); return; }
+                final boolean sending = waitingCode[0];
+                status.setText(sending ? "코드 확인 중…" : "TV에 코드를 띄우는 중…");
+                new Thread(new Runnable() { public void run() {
+                    String r = conn.callBlocking(sending ? "atv code " + typed : "atv pair");
+                    if (r.startsWith("err unknown")) { say(status, "TV의 수신기가 옛 버전이에요. 수신기 1.4로 업데이트해 주세요."); return; }
+                    String last = "";
+                    for (int i = 0; i < 90 && open[0]; i++) {
+                        try { Thread.sleep(1000); } catch (InterruptedException e) { return; }
+                        final String st = stateOf(conn.callBlocking("atv status"));
+                        if (sending && st.equals("needs-code")) continue;   // the receiver hasn't taken the code yet
+                        if (st.equals(last)) continue;
+                        last = st;
+                        ui.post(new Runnable() { public void run() {
+                            if (st.equals("needs-code")) {
+                                waitingCode[0] = true; code.setEnabled(true); code.requestFocus(); pos.setText("확인");
+                                status.setText("TV 화면에 뜬 코드 6자리를 넣고 확인을 눌러 주세요.");
+                            } else if (st.equals("ready")) {
+                                waitingCode[0] = false; code.setEnabled(false); pos.setText("다시 연결");
+                                status.setText("연결됐어요. 넷플릭스와 홈 화면에서도 진짜 리모컨처럼 눌러요."); adbBanner.setVisibility(View.GONE);
+                            } else if (st.equals("wrong-code")) {
+                                waitingCode[0] = false; code.setText(""); code.setEnabled(false); pos.setText("코드 받기");
+                                status.setText("코드가 맞지 않았어요. 코드 받기를 다시 눌러 주세요.");
+                            } else if (st.equals("no-service")) {
+                                waitingCode[0] = false; pos.setText("코드 받기");
+                                status.setText("이 TV에서 리모컨 서비스를 찾지 못했어요. 구글 인증 안드로이드 TV가 아니면 다른 방법을 써 주세요.");
+                            } else if (st.startsWith("error")) {
+                                waitingCode[0] = false; pos.setText("코드 받기");
+                                status.setText("연결하지 못했어요. 잠시 뒤 다시 눌러 주세요.");
+                            } else if (st.equals("checking-code") || st.equals("connecting") || st.equals("pairing")) {
+                                status.setText("연결 중…");
+                            }
+                        }});
+                        if (st.equals("ready") || st.equals("wrong-code") || st.equals("no-service") || st.startsWith("error")) break;
+                        if (st.equals("needs-code")) break;   // wait for the user to type the code
+                    }
+                }}).start();
+            }});
+        }});
+        d.show();
+    }
+
+    /** Our keyboard on the TV: the user picks it once as the TV's keyboard. */
+    private void imeGuide() {
+        LinearLayout box = col(10);
+        box.setPadding(dp(22), dp(8), dp(22), 0);
+        box.addView(guideText("수신기 안에 든 키보드를 TV 키보드로 고르면, 앱 안의 방향키·확인을 진짜로 눌러요. 개발자 옵션은 필요 없어요. TV 홈 화면 버튼은 이 방법으로는 안 될 수 있어요.\n\n"
+                + "1. '키보드 설정 열기'를 누르면 TV에 키보드 설정이 떠요.\n"
+                + "2. '플립TV 키 입력'을 켜고, '현재 키보드'(기본 키보드)를 '플립TV 키 입력'으로 바꿔요.\n"
+                + "TV 화면 키보드는 안 뜨고, 글자는 이 리모컨에서 넣어요."));
+        final TextView status = guideStatus();
+        box.addView(status);
+        final AlertDialog d = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("플립TV 키 입력 켜기").setView(box)
+                .setPositiveButton("키보드 설정 열기", null).setNegativeButton("닫기", null).create();
+        final boolean[] open = {true};
+        d.setOnDismissListener(new DialogInterface.OnDismissListener() { public void onDismiss(DialogInterface x) { open[0] = false; } });
+        d.setOnShowListener(new DialogInterface.OnShowListener() { public void onShow(DialogInterface x) {
+            d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+                status.setText("TV에 키보드 설정을 여는 중…");
+                new Thread(new Runnable() { public void run() {
+                    String r = conn.callBlocking("ime setup");
+                    if (r.startsWith("err unknown")) { say(status, "TV의 수신기가 옛 버전이에요. 수신기 1.4로 업데이트해 주세요."); return; }
+                    String last = "";
+                    for (int i = 0; i < 90 && open[0]; i++) {
+                        String st = stateOf(conn.callBlocking("ime status"));
+                        if (!st.equals(last)) {
+                            last = st;
+                            say(status, st.equals("ready") || st.equals("selected") ? "켜졌어요. 이제 앱 안에서 진짜 방향키로 눌러요."
+                                    : st.equals("enabled") ? "켜기는 됐어요. '현재 키보드'를 '플립TV 키 입력'으로 바꿔 주세요."
+                                    : "TV 키보드 설정에서 '플립TV 키 입력'을 켜 주세요.");
+                        }
+                        if (st.equals("ready") || st.equals("selected")) {
+                            ui.post(new Runnable() { public void run() { adbBanner.setVisibility(View.GONE); } });
+                            break;
+                        }
+                        try { Thread.sleep(2000); } catch (InterruptedException e) { return; }
+                    }
+                }}).start();
+            }});
+        }});
+        d.show();
     }
 
     private void adbGuide() {
@@ -886,7 +1031,7 @@ public class MainActivity extends Activity implements Conn.Listener {
                     prefs.edit().putString("apiKey", key.getText().toString().trim())
                             .putString("model", g.getCheckedRadioButtonId() == sonnet.getId() ? SONNET : HAIKU).apply();
                 }})
-                .setNeutralButton("TV 디버깅", new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) { adbGuide(); } })
+                .setNeutralButton("진짜 방향키", new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) { keysMenu(); } })
                 .setNegativeButton("취소", null).show();
     }
 

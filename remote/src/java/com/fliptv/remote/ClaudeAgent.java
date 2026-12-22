@@ -19,6 +19,7 @@ public class ClaudeAgent {
     public interface Log { void line(String s); }
 
     static final int MAX_ROUNDS = 4;
+    static String API = "https://api.anthropic.com/v1/messages";   // tests point this at a local fake
 
     static final String SYSTEM =
         "You control an Android device on a TV (an Android TV, or a phone used as a set-top box), for a Korean user. "
@@ -172,7 +173,7 @@ public class ClaudeAgent {
         body.put("output_config", new JSONObject().put("effort", "low"));
         if (model.startsWith("claude-haiku")) body.put("thinking", new JSONObject().put("type", "disabled"));
 
-        HttpURLConnection c = (HttpURLConnection) new URL("https://api.anthropic.com/v1/messages").openConnection();
+        HttpURLConnection c = (HttpURLConnection) new URL(API).openConnection();
         c.setRequestMethod("POST");
         c.setConnectTimeout(10000);
         c.setReadTimeout(60000);

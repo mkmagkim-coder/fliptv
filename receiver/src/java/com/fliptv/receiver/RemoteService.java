@@ -57,6 +57,7 @@ public class RemoteService extends AccessibilityService {
     static volatile RemoteService instance;
     static volatile String lastClient = "";
     private Adb adb;
+    private AtvRemote atv;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private WindowManager wm;
@@ -82,6 +83,12 @@ public class RemoteService extends AccessibilityService {
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
         adb = new Adb(this);
         if (prefs(this).getBoolean("adb", false)) adb.start();
+        atv = new AtvRemote(new AtvRemote.Store() {
+            public java.io.File dir() { return getFilesDir(); }
+            public boolean paired() { return prefs(RemoteService.this).getBoolean("atvPaired", false); }
+            public void setPaired(boolean p) { prefs(RemoteService.this).edit().putBoolean("atvPaired", p).apply(); }
+        });
+        if (Build.VERSION.SDK_INT < 33) atv.start();
         running = true;
         try {
             WifiManager wifi = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
@@ -132,6 +139,7 @@ public class RemoteService extends AccessibilityService {
         try { if (cursor != null) wm.removeView(cursor); } catch (Exception ignored) {}
         try { if (frame != null) wm.removeView(frame); } catch (Exception ignored) {}
         try { if (adb != null) adb.stop(); } catch (Exception ignored) {}
+        try { if (atv != null) atv.stop(); } catch (Exception ignored) {}
         try { if (keepOn != null) wm.removeView(keepOn); } catch (Exception ignored) {}
         super.onDestroy();
     }
@@ -279,7 +287,10 @@ public class RemoteService extends AccessibilityService {
             case "clicktext": return clickText(arg);
             case "cursor": onMain(new Runnable() { public void run() { centerCursor(); } }); return "ok";
             case "wake": return "ok";
-            case "info": return "ok sdk=" + Build.VERSION.SDK_INT + " adb=" + adb.state + " version=" + versionName();
+            case "info": return "ok sdk=" + Build.VERSION.SDK_INT + " adb=" + adb.state + " atv=" + atv.state
+                    + " ime=" + imeState() + " keys=" + keyWay() + " version=" + versionName();
+            case "atv": return atvCmd(arg);
+            case "ime": return imeCmd(arg);
             case "adb": return adbCmd(arg);
             default: return "err unknown command";
         }
@@ -302,9 +313,9 @@ public class RemoteService extends AccessibilityService {
             case "lock": a = 8; break;           // GLOBAL_ACTION_LOCK_SCREEN
             default: return "err unknown key";
         }
-        if (Build.VERSION.SDK_INT < 33 && adb.ready()) {
+        if (Build.VERSION.SDK_INT < 33) {
             int code = keyCode(k);
-            if (code > 0) { adb.run("input keyevent " + code); return "ok"; }
+            if (code > 0 && realKey(code, code >= 19 && code <= 23)) return "ok";
         }
         if (a >= 16 && a <= 20 && Build.VERSION.SDK_INT < 33) return dpadFallback(k);
         return performGlobalAction(a) ? "ok" : "err action refused";
@@ -316,6 +327,66 @@ public class RemoteService extends AccessibilityService {
             case "up": return 19; case "down": return 20; case "left": return 21; case "right": return 22;
             case "ok": case "center": return 23; case "back": return 4; case "home": return 3; case "recents": return 187;
             default: return 0;
+        }
+    }
+
+    /**
+     * Android 12 and older have no accessibility key presses. Real keys come from, in order:
+     * the TV's network debugging (adb), the TV's own remote service (atv, paired once with a code),
+     * or our keyboard (ime) for keys that go to the app in front (D-pad, OK, Enter, Delete).
+     */
+    private boolean realKey(int code, boolean appKey) {
+        if (adb.ready()) { adb.run("input keyevent " + code); return true; }
+        if (atv.ready() && atv.key(code)) return true;
+        return appKey && KeyIme.key(code);
+    }
+
+    private String keyWay() {
+        if (Build.VERSION.SDK_INT >= 33) return "system";
+        if (adb.ready()) return "adb";
+        if (atv.ready()) return "atv";
+        if (KeyIme.ready()) return "ime";
+        return "fallback";
+    }
+
+    private String imeState() {
+        if (KeyIme.ready()) return "ready";
+        try {
+            String cur = android.provider.Settings.Secure.getString(getContentResolver(), android.provider.Settings.Secure.DEFAULT_INPUT_METHOD);
+            if (cur != null && cur.startsWith(getPackageName() + "/")) return "selected";
+            String on = android.provider.Settings.Secure.getString(getContentResolver(), android.provider.Settings.Secure.ENABLED_INPUT_METHODS);
+            if (on != null && on.contains(getPackageName() + "/")) return "enabled";
+        } catch (Exception ignored) {}
+        return "off";
+    }
+
+    /** "ime status|setup": our keyboard; setup opens the TV's keyboard settings. */
+    private String imeCmd(String arg) {
+        if (arg.equals("setup")) {
+            try {
+                Intent i = new Intent(android.provider.Settings.ACTION_INPUT_METHOD_SETTINGS);
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+            } catch (Exception e) {
+                Intent i = new Intent(android.provider.Settings.ACTION_SETTINGS);
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+            }
+            return "ok " + imeState();
+        }
+        return "ok " + imeState();
+    }
+
+    /** "atv pair|code XXXXXX|on|off|status": the TV's own remote service (Google TV remote). */
+    private String atvCmd(String arg) {
+        String[] a = arg.split(" ", 2);
+        switch (a[0]) {
+            case "pair": atv.pair(); return "ok pairing";
+            case "code": if (a.length < 2) return "err code"; atv.code(a[1]); return "ok checking";
+            case "on": atv.start(); return "ok " + atv.state;
+            case "off": atv.stop(); return "ok off";
+            case "forget": atv.stop(); prefs(this).edit().putBoolean("atvPaired", false).apply(); return "ok off";
+            default: return "ok " + atv.state;
         }
     }
 
@@ -587,7 +658,7 @@ public class RemoteService extends AccessibilityService {
             if ((act == AccessibilityNodeInfo.ACTION_CLICK ? t.isClickable() : t.isLongClickable()) && t.performAction(act)) return "ok";
         }
         n.performAction(AccessibilityNodeInfo.ACTION_FOCUS);   // last resort: focus it, then press OK
-        if (Build.VERSION.SDK_INT < 33) return "err click refused";
+        if (Build.VERSION.SDK_INT < 33) return realKey(23, true) ? "ok" : "err click refused";
         return performGlobalAction(20) ? "ok" : "err click refused";
     }
 
@@ -637,7 +708,7 @@ public class RemoteService extends AccessibilityService {
             int simple = dir.equals("down") || dir.equals("right") ? AccessibilityNodeInfo.ACTION_SCROLL_FORWARD : AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD;
             if (n.performAction(simple)) return "ok";
         }
-        if (Build.VERSION.SDK_INT < 33) { String r = "ok"; for (int i = 0; i < 3; i++) r = dpadFallback(dir); return r; }
+        if (Build.VERSION.SDK_INT < 33) { String r = "ok"; for (int i = 0; i < 3; i++) r = key(dir); return r; }
         int key = dir.equals("down") ? 17 : dir.equals("up") ? 16 : dir.equals("right") ? 19 : 18;
         boolean ok = true;
         for (int i = 0; i < 3; i++) ok &= performGlobalAction(key);
@@ -709,7 +780,7 @@ public class RemoteService extends AccessibilityService {
 
     private String setText(String s, boolean append) {
         AccessibilityNodeInfo n = focusedEditable();
-        if (n == null) return "err no text field";
+        if (n == null) return KeyIme.text(s, append) ? "ok" : "err no text field";   // fields some apps hide
         if (!n.isFocused()) n.performAction(AccessibilityNodeInfo.ACTION_CLICK);
         String cur = currentText(n);
         Bundle b = new Bundle();
@@ -726,7 +797,7 @@ public class RemoteService extends AccessibilityService {
 
     private String backspace() {
         AccessibilityNodeInfo n = focusedEditable();
-        if (n == null) return "err no text field";
+        if (n == null) return KeyIme.key(67) ? "ok" : "err no text field";
         String cur = currentText(n);
         if (cur.isEmpty()) return "ok";
         int cut = cur.offsetByCodePoints(cur.length(), -1);
@@ -739,6 +810,7 @@ public class RemoteService extends AccessibilityService {
         AccessibilityNodeInfo n = focusedEditable();
         if (n != null && Build.VERSION.SDK_INT >= 30
                 && n.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.getId())) return "ok";
+        if (Build.VERSION.SDK_INT < 33) return realKey(n != null ? 66 : 23, true) ? "ok" : key("ok");
         return performGlobalAction(20) ? "ok" : "err";   // fall back to D-pad center
     }
 
