@@ -73,7 +73,7 @@ final class Adb {
     /** Queues one shell line. Repeats of the same key are dropped when the TV falls behind. */
     void run(String line) {
         if (!ready()) return;
-        if (queue.size() > 3 && line.startsWith("input keyevent")) return;
+        if (queue.size() > 6 && line.startsWith("input keyevent ")) return;
         queue.offer(line);
     }
 
@@ -152,6 +152,19 @@ final class Adb {
         while (enabled) {
             String line = queue.poll(30, TimeUnit.SECONDS);
             if (line == null) { drain(); continue; }
+            // Each "input" starts a new program on the TV (about half a second), so keys that
+            // piled up while it ran go out together in one "input keyevent a b c".
+            if (line.startsWith("input keyevent ")) {
+                StringBuilder keys = new StringBuilder(line);
+                int n = 1;
+                String next;
+                while (n < 8 && (next = queue.peek()) != null && next.startsWith("input keyevent ")) {
+                    queue.poll();
+                    keys.append(next.substring("input keyevent".length()));
+                    n++;
+                }
+                line = keys.toString();
+            }
             send(WRTE, localId, remoteId, (line + "\n").getBytes("UTF-8"));
             boolean acked = false;
             sock.setSoTimeout(5000);

@@ -337,16 +337,19 @@ public class RemoteService extends AccessibilityService {
      * or our keyboard (ime) for keys that go to the app in front (D-pad, OK, Enter, Delete).
      */
     private boolean realKey(int code, boolean appKey) {
+        // Our keyboard answers at once; debugging starts a program per key (about half a second),
+        // so arrows and OK use the keyboard whenever it is the TV's current keyboard.
+        if (appKey && KeyIme.key(code)) return true;
         if (adb.ready()) { adb.run("input keyevent " + code); return true; }
         if (atv.ready() && atv.key(code)) return true;
-        return appKey && KeyIme.key(code);
+        return false;
     }
 
     private String keyWay() {
         if (Build.VERSION.SDK_INT >= 33) return "system";
+        if (KeyIme.ready()) return "ime";
         if (adb.ready()) return "adb";
         if (atv.ready()) return "atv";
-        if (KeyIme.ready()) return "ime";
         return "fallback";
     }
 
