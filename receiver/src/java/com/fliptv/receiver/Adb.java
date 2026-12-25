@@ -74,6 +74,8 @@ final class Adb {
     void run(String line) {
         if (!ready()) return;
         if (queue.size() > 6 && line.startsWith("input keyevent ")) return;
+        // scrolling sends many small swipes; while one is still waiting, newer ones would only pile up
+        if (line.startsWith("input swipe ")) for (String q : queue) if (q.startsWith("input swipe ")) return;
         queue.offer(line);
     }
 

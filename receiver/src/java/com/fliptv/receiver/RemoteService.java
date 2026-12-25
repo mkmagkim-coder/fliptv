@@ -679,6 +679,9 @@ public class RemoteService extends AccessibilityService {
         Path p = new Path();
         p.moveTo(x, y);
         if (gesture(p, ms)) return "ok";
+        // Pressing the item under the cursor is instant; a debugging tap starts a program on the TV
+        // (about half a second), so it is only used where no small clickable item is under the cursor.
+        if (pressNodeAt(x, y, ms >= 500)) return "ok";
         if (adb.ready()) {
             int ix = Math.round(x), iy = Math.round(y);
             adb.run(ms >= 500 ? "input swipe " + ix + " " + iy + " " + ix + " " + iy + " " + ms : "input tap " + ix + " " + iy);
@@ -696,6 +699,25 @@ public class RemoteService extends AccessibilityService {
         return performGlobalAction(20) ? "ok" : "err click refused";
     }
 
+    /**
+     * Clicks (or long-clicks) the clickable item under (x,y). Gives up on items bigger than half the
+     * screen (a video surface, a whole page), where a real tap is the safer match for what the user means.
+     */
+    private boolean pressNodeAt(float x, float y, boolean longPress) {
+        AccessibilityNodeInfo n = nodeAt((int) x, (int) y, false);
+        if (n == null) return false;
+        DisplayMetrics m = metrics();
+        long screen = (long) m.widthPixels * m.heightPixels;
+        Rect r = new Rect();
+        for (AccessibilityNodeInfo t = n; t != null; t = t.getParent()) {
+            if (!(longPress ? t.isLongClickable() : t.isClickable()) || !t.isEnabled()) continue;
+            t.getBoundsInScreen(r);
+            if ((long) r.width() * r.height() * 2 > screen) return false;
+            return t.performAction(longPress ? AccessibilityNodeInfo.ACTION_LONG_CLICK : AccessibilityNodeInfo.ACTION_CLICK);
+        }
+        return false;
+    }
+
     /** Smallest visible node whose bounds hold (x,y), across all windows; scrollableOnly picks scroll containers. */
     private AccessibilityNodeInfo nodeAt(int x, int y, boolean scrollableOnly) {
         List<AccessibilityNodeInfo> roots = new ArrayList<>();
@@ -708,6 +730,7 @@ public class RemoteService extends AccessibilityService {
             collect(root, all, 0);
             for (AccessibilityNodeInfo n : all) {
                 if (!n.isVisibleToUser() || (scrollableOnly && !n.isScrollable())) continue;
+                if (n.getPackageName() != null && getPackageName().contentEquals(n.getPackageName())) continue;   // our cursor
                 n.getBoundsInScreen(r);
                 if (!r.contains(x, y)) continue;
                 long area = (long) r.width() * r.height();
@@ -785,7 +808,10 @@ public class RemoteService extends AccessibilityService {
 
     static float clamp(float v, float lo, float hi) { return Math.max(lo, Math.min(hi, v)); }
 
+    private volatile boolean gestureSilent;
+
     private boolean gesture(Path p, long ms) {
+        if (gestureSilent) return false;
         GestureDescription g = new GestureDescription.Builder()
                 .addStroke(new GestureDescription.StrokeDescription(p, 0, Math.max(1, ms))).build();
         final boolean[] ok = {false};
@@ -795,7 +821,9 @@ public class RemoteService extends AccessibilityService {
             @Override public void onCancelled(GestureDescription d) { done.countDown(); }
         }, main);
         if (!sent) return false;
-        try { done.await(ms + 1500, TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) {}
+        boolean answered = false;
+        try { answered = done.await(ms + 1500, TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) {}
+        if (!answered) gestureSilent = true;   // this TV takes gestures but never runs them: stop waiting on them
         return ok[0];
     }
 

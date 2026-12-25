@@ -222,7 +222,7 @@ final class AtvRemote {
                         if (m.containsKey(1)) {          // remote_configure -> tell the TV who we are
                             write(linkOut, new Pb().msg(1, new Pb().num(1, 622).msg(2, new Pb()
                                     .str(1, "FlipTV").str(2, "FlipTV").num(3, 1).str(4, "1")
-                                    .str(5, "com.fliptv.receiver").str(6, "1.8"))).bytes());
+                                    .str(5, "com.fliptv.receiver").str(6, "1.9"))).bytes());
                             if (!"ready".equals(state)) readyAt = System.currentTimeMillis() + 2000;
                             state = "ready";
                         } else if (m.containsKey(2)) {   // remote_set_active
