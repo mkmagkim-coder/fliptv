@@ -58,6 +58,7 @@ public class RemoteService extends AccessibilityService {
     static volatile String lastClient = "";
     private Adb adb;
     private AtvRemote atv;
+    private volatile Danji danji;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private WindowManager wm;
@@ -89,6 +90,7 @@ public class RemoteService extends AccessibilityService {
             public void setPaired(boolean p) { prefs(RemoteService.this).edit().putBoolean("atvPaired", p).apply(); }
         });
         if (Build.VERSION.SDK_INT < 33) atv.start();
+        danji = new Danji(this);
         running = true;
         try {
             WifiManager wifi = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
@@ -123,6 +125,8 @@ public class RemoteService extends AccessibilityService {
     @Override public int onStartCommand(Intent i, int flags, int id) { return START_STICKY; }
 
     @Override public void onAccessibilityEvent(AccessibilityEvent event) {
+        Danji d = danji;
+        if (d != null && event != null && Danji.PKG.contentEquals(String.valueOf(event.getPackageName()))) d.check();
         if (event != null && event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && frame != null) {
             main.removeCallbacks(hideFrame); main.post(hideFrame);
         }
@@ -140,6 +144,7 @@ public class RemoteService extends AccessibilityService {
         try { if (frame != null) wm.removeView(frame); } catch (Exception ignored) {}
         try { if (adb != null) adb.stop(); } catch (Exception ignored) {}
         try { if (atv != null) atv.stop(); } catch (Exception ignored) {}
+        try { if (danji != null) danji.stop(); } catch (Exception ignored) {}
         try { if (keepOn != null) wm.removeView(keepOn); } catch (Exception ignored) {}
         super.onDestroy();
     }
@@ -257,6 +262,9 @@ public class RemoteService extends AccessibilityService {
     // ---------------------------------------------------------------- commands
     /** One line in, one reply out ("ok", "err ...", or a multi-line block ending in "end"). */
     String handle(String line) throws Exception {
+        // 단지 on the TV takes the line first, untrimmed ("append 안녕 " keeps its space)
+        Danji d = danji;
+        if (d != null) { String r = d.send(line); if (r != null) return r; }
         line = line.trim();
         if (line.isEmpty()) return "ok";
         int sp = line.indexOf(' ');
