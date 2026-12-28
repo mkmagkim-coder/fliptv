@@ -197,15 +197,19 @@ public class MainActivity extends Activity implements Conn.Listener {
     }
 
     // ================================================================== main screen
+    // Everything fits on one screen, no scrolling: fixed rows are compact and the D-pad / touchpad
+    // takes whatever height is left. When the phone keyboard is up on the text tab, the rows that
+    // can wait (voice, navigation, volume, apps) step aside so the text box stays usable.
+    private View voiceBlock, navRow, mediaRow, appsBlock;
+    private LinearLayout mainCol;
+
     private View buildMain() {
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        LinearLayout c = col(16);
-        c.setPadding(dp(20), dp(20), dp(20), dp(24));
-        scroll.addView(c);
+        final LinearLayout c = col(10);
+        mainCol = c;
+        c.setPadding(dp(16), dp(12), dp(16), dp(12));
 
         // top bar: device chip + settings
-        LinearLayout top = row(12);
+        LinearLayout top = row(10);
         LinearLayout chip = row(8);
         chip.setPadding(dp(14), 0, dp(12), 0);
         chip.setBackground(shape(CARD, 20));
@@ -217,24 +221,26 @@ public class MainActivity extends Activity implements Conn.Listener {
         chip.addView(chipText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         chip.addView(new Icon(this, "chevron", SUB), lp(dp(14), dp(14)));
         tap(chip, new Runnable() { public void run() { openConnect(false); } });
-        top.addView(chip, new LinearLayout.LayoutParams(0, dp(40), 1));
+        top.addView(chip, new LinearLayout.LayoutParams(0, dp(44), 1));
+        adbBanner = buildAdbBanner();
+        adbBanner.setVisibility(View.GONE);
+        top.addView(adbBanner, lp(-2, dp(44)));
         View gear = iconButton("gear", "설정", CARD, 22, 20);
         tap(gear, new Runnable() { public void run() { settings(); } });
         top.addView(gear, lp(dp(44), dp(44)));
         c.addView(top, lp(-1, dp(44)));
-        adbBanner = buildAdbBanner();
-        adbBanner.setVisibility(View.GONE);
-        c.addView(adbBanner, lp(-1, -2));
 
         // voice
-        LinearLayout voice = col(8);
-        LinearLayout mic = button("mic", "말로 조작하기", ACCENT, INK, 32, 18);
+        LinearLayout voice = col(4);
+        LinearLayout mic = button("mic", "말로 조작하기", ACCENT, INK, 28, 17);
         tap(mic, new Runnable() { public void run() { listen(); } });
-        voice.addView(mic, lp(-1, dp(64)));
-        caption = text("예: \"유튜브에서 침착맨 삼국지 틀어줘\", \"볼륨 3칸 올려\"", 13, SUB, false);
+        voice.addView(mic, lp(-1, dp(56)));
+        caption = text("예: \"유튜브에서 침착맨 삼국지 틀어줘\", \"볼륨 3칸 올려\"", 12, SUB, false);
         caption.setGravity(Gravity.CENTER);
+        caption.setSingleLine(true); caption.setEllipsize(TextUtils.TruncateAt.END);
         caption.setPadding(dp(8), 0, dp(8), 0);
         voice.addView(caption, lp(-1, -2));
+        voiceBlock = voice;
         c.addView(voice, lp(-1, -2));
 
         // mode switch
@@ -246,31 +252,34 @@ public class MainActivity extends Activity implements Conn.Listener {
             final int k = i;
             TextView t = text(names[i], 14, SUB, false);
             t.setGravity(Gravity.CENTER);
+            t.setSingleLine(true);
             tap(t, new Runnable() { public void run() { mode(k); } });
             segs[i] = t;
             seg.addView(t, new LinearLayout.LayoutParams(0, -1, 1));
         }
         c.addView(seg, lp(-1, dp(44)));
 
+        // the panel takes all the height that is left
         FrameLayout area = new FrameLayout(this);
         panels[0] = buildDpad();
         panels[1] = buildTouch();
         panels[2] = buildKeyboard();
-        for (View p : panels) area.addView(p, new FrameLayout.LayoutParams(-1, -2));
-        c.addView(area, lp(-1, -2));
+        for (View p : panels) area.addView(p, new FrameLayout.LayoutParams(-1, -1));
+        c.addView(area, new LinearLayout.LayoutParams(-1, 0, 1));
 
         // back / home / recents
-        LinearLayout nav = row(10);
+        LinearLayout nav = row(8);
         String[][] navs = {{"back", "뒤로", "key back"}, {"home", "홈", "key home"}, {"recents", "최근 앱", "key recents"}};
         for (String[] n : navs) {
             LinearLayout bt = button(n[0], n[1], CARD, TEXT, 16, 14);
             press(bt, n[2], false);
-            nav.addView(bt, weighted(52));
+            nav.addView(bt, weighted(44));
         }
-        c.addView(nav, lp(-1, dp(52)));
+        navRow = nav;
+        c.addView(nav, lp(-1, dp(44)));
 
         // volume + mute + play
-        LinearLayout media = row(10);
+        LinearLayout media = row(8);
         LinearLayout vol = row(0);
         vol.setBackground(shape(CARD, 16));
         TextView minus = text("−", 24, TEXT, false); minus.setGravity(Gravity.CENTER); minus.setContentDescription("볼륨 내리기");
@@ -281,29 +290,50 @@ public class MainActivity extends Activity implements Conn.Listener {
         vol.addView(minus, lp(dp(56), -1));
         vol.addView(vl, new LinearLayout.LayoutParams(0, -1, 1));
         vol.addView(plus, lp(dp(56), -1));
-        media.addView(vol, weighted(52));
+        media.addView(vol, weighted(44));
         View mute = iconButton("mute", "음소거", CARD, 16, 20);
         press(mute, "vol mute", false);
-        media.addView(mute, lp(dp(52), dp(52)));
+        media.addView(mute, lp(dp(56), dp(44)));
         View play = iconButton("play", "재생 또는 일시정지", CARD, 16, 20);
         press(play, "media playpause", false);
-        media.addView(play, lp(dp(52), dp(52)));
-        c.addView(media, lp(-1, dp(52)));
+        media.addView(play, lp(dp(56), dp(44)));
+        mediaRow = media;
+        c.addView(media, lp(-1, dp(44)));
 
-        // apps
-        LinearLayout apps = col(8);
-        TextView al = text("바로 열기", 12, SUB, false);
-        al.setPadding(dp(4), 0, 0, 0);
-        apps.addView(al);
+        // apps: label inline so the row costs one line
+        LinearLayout apps = row(10);
+        TextView al = text("바로\n열기", 11, SUB, false);
+        al.setGravity(Gravity.CENTER);
+        apps.addView(al, lp(-2, -2));
         HorizontalScrollView hs = new HorizontalScrollView(this);
         hs.setHorizontalScrollBarEnabled(false);
-        appRow = row(10);
+        appRow = row(8);
         hs.addView(appRow);
-        apps.addView(hs, lp(-1, dp(56)));
-        c.addView(apps, lp(-1, -2));
+        apps.addView(hs, new LinearLayout.LayoutParams(0, dp(40), 1));
+        appsBlock = apps;
+        c.addView(apps, lp(-1, dp(40)));
+
+        // soft keyboard up (the window got much shorter): keep the text box, hide what can wait
+        c.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            public void onLayoutChange(View v, int l, int t, int r, int bt, int ol, int ot, int or, int ob) {
+                if (bt - t == ob - ot) return;
+                v.post(new Runnable() { public void run() { fit(); } });
+            }
+        });
 
         mode(prefs.getInt("mode", 0));
-        return scroll;
+        return c;
+    }
+
+    /** Hides voice / navigation / volume / apps while the phone keyboard covers half the screen. */
+    private void fit() {
+        if (mainCol == null) return;
+        int screen = getResources().getDisplayMetrics().heightPixels;
+        int h = mainCol.getHeight();
+        boolean typing = prefs.getInt("mode", 0) == 2 && h > 0 && h < screen * 0.62f;
+        int vis = typing ? View.GONE : View.VISIBLE;
+        View[] optional = {voiceBlock, navRow, mediaRow, appsBlock};
+        for (View v : optional) if (v.getVisibility() != vis) v.setVisibility(vis);
     }
 
     private void mode(int k) {
@@ -316,11 +346,13 @@ public class MainActivity extends Activity implements Conn.Listener {
             panels[i].setVisibility(on ? View.VISIBLE : View.GONE);
         }
         prefs.edit().putInt("mode", k).apply();
+        fit();
     }
 
+    /** The D-pad is drawn at 236dp and scaled to the height the panel gets (smaller phones, bigger fonts). */
     private View buildDpad() {
-        FrameLayout wrap = new FrameLayout(this);
-        FrameLayout ring = new FrameLayout(this);
+        final FrameLayout wrap = new FrameLayout(this);
+        final FrameLayout ring = new FrameLayout(this);
         GradientDrawable bg = new GradientDrawable();
         bg.setShape(GradientDrawable.OVAL); bg.setColor(CARD); bg.setStroke(dp(1), LINE);
         ring.setBackground(bg);
@@ -344,17 +376,25 @@ public class MainActivity extends Activity implements Conn.Listener {
         FrameLayout.LayoutParams op = new FrameLayout.LayoutParams(dp(96), dp(96));
         op.leftMargin = dp(70); op.topMargin = dp(70);
         ring.addView(ok, op);
-        wrap.addView(ring, new FrameLayout.LayoutParams(dp(236), dp(236), Gravity.CENTER_HORIZONTAL));
+        wrap.setClipChildren(false);
+        wrap.addView(ring, new FrameLayout.LayoutParams(dp(236), dp(236), Gravity.CENTER));
+        wrap.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                float s = Math.min(r - l, b - t) / (float) dp(236);
+                s = Math.max(0.4f, Math.min(1.2f, s));
+                ring.setScaleX(s); ring.setScaleY(s);
+            }
+        });
         return wrap;
     }
 
     private View buildTouch() {
-        LinearLayout c = col(10);
+        LinearLayout c = col(8);
         Touchpad tp = new Touchpad(this, conn);
         tp.setBackground(shape(CARD, 22));
         tp.setContentDescription("터치패드: 밀어서 커서 이동, 톡 눌러 클릭, 두 손가락으로 스크롤");
-        c.addView(tp, lp(-1, dp(186)));
-        LinearLayout r = row(10);
+        c.addView(tp, new LinearLayout.LayoutParams(-1, 0, 1));
+        LinearLayout r = row(8);
         String[][] bs = {{"화면 위로", "swipe up"}, {"화면 아래로", "swipe down"}, {"커서 가운데", "cursor"}};
         for (String[] b : bs) {
             LinearLayout bt = button(null, b[0], CARD, TEXT, 16, 13);
@@ -602,24 +642,18 @@ public class MainActivity extends Activity implements Conn.Listener {
     }
 
     // ================================================================== TV debugging (real keys on Android 12 and older)
+    /** A small pill in the top bar (not a big card) so the remote still fits on one screen while it shows. */
     private View buildAdbBanner() {
-        LinearLayout b = col(10);
-        b.setPadding(dp(16), dp(14), dp(16), dp(14));
-        GradientDrawable bg = shape(CARD, 18);
+        LinearLayout b = row(6);
+        b.setPadding(dp(12), 0, dp(12), 0);
+        GradientDrawable bg = shape(CARD, 22);
         bg.setStroke(dp(2), ACCENT);
         b.setBackground(bg);
-        b.addView(text("진짜 방향키 켜기", 16, TEXT, true));
-        TextView t = text("이 TV는 안드로이드 12 이하라 넷플릭스·홈 화면에선 방향키가 안 먹을 수 있어요. 세 가지 방법 중 하나를 한 번 켜 두면 진짜 리모컨처럼 눌러요.", 13, SUB, false);
-        t.setLineSpacing(0, 1.25f);
+        TextView t = text("방향키 켜기", 13, ACCENT, true);
+        t.setSingleLine(true);
         b.addView(t);
-        LinearLayout r = row(10);
-        LinearLayout how = button(null, "켜는 방법", ACCENT, INK, 20, 14);
-        tap(how, new Runnable() { public void run() { keysMenu(); } });
-        r.addView(how, weighted(40));
-        LinearLayout later = button(null, "나중에", CARD2, TEXT, 20, 14);
-        tap(later, new Runnable() { public void run() { adbBanner.setVisibility(View.GONE); prefs.edit().putBoolean("adbLater", true).apply(); } });
-        r.addView(later, weighted(40));
-        b.addView(r, lp(-1, dp(40)));
+        b.setContentDescription("진짜 방향키 켜기: 넷플릭스나 TV 홈에서 방향키가 안 먹으면 한 번 켜 두세요");
+        tap(b, new Runnable() { public void run() { keysMenu(); } });
         return b;
     }
 
@@ -654,6 +688,8 @@ public class MainActivity extends Activity implements Conn.Listener {
                 .setItems(items, new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) {
                     if (w == 0) atvGuide(); else if (w == 1) imeGuide(); else adbGuide();
                 }})
+                .setNeutralButton("나중에", new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) {
+                    adbBanner.setVisibility(View.GONE); prefs.edit().putBoolean("adbLater", true).apply(); } })
                 .setNegativeButton("닫기", null).show();
     }
 
@@ -893,7 +929,7 @@ public class MainActivity extends Activity implements Conn.Listener {
                     t.setPadding(dp(12), 0, dp(12), 0);
                     t.setMinimumWidth(dp(80));
                     tap(t, new Runnable() { public void run() { conn.send("launch " + a[1]); } });
-                    appRow.addView(t, lp(-2, dp(56)));
+                    appRow.addView(t, lp(-2, dp(40)));
                 }
             }});
         }}).start();
