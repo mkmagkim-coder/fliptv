@@ -58,6 +58,10 @@ public class MainActivity extends Activity implements Conn.Listener {
     private final View[] panels = new View[3];
     private LinearLayout appRow;
     private View adbBanner;
+    // the new 단지 (app.danji.two) on the device we're connected to, and whether this phone is paired with it
+    private View danjiPill;
+    private volatile boolean danjiHere, voiceToDanji;
+    private volatile String danjiHost;
 
     // connect screen
     private View connectView;
@@ -95,6 +99,7 @@ public class MainActivity extends Activity implements Conn.Listener {
     @Override protected void onResume() {
         super.onResume();
         ensureConnected();
+        if (connected) checkDanji();   // back from the TV's "폰 연결해 줘" screen: offer "단지와 연결"
     }
 
     // ================================================================== helpers
@@ -225,6 +230,9 @@ public class MainActivity extends Activity implements Conn.Listener {
         adbBanner = buildAdbBanner();
         adbBanner.setVisibility(View.GONE);
         top.addView(adbBanner, lp(-2, dp(44)));
+        danjiPill = buildDanjiPill();
+        danjiPill.setVisibility(View.GONE);
+        top.addView(danjiPill, lp(-2, dp(44)));
         View gear = iconButton("gear", "설정", CARD, 22, 20);
         tap(gear, new Runnable() { public void run() { settings(); } });
         top.addView(gear, lp(dp(44), dp(44)));
@@ -630,6 +638,7 @@ public class MainActivity extends Activity implements Conn.Listener {
             if (ok) {
                 setChip(true, name + " · 연결됨");
                 checkInfo();
+                checkDanji();
                 if (connectView.getVisibility() == View.VISIBLE) hideConnect();
             } else if (text.startsWith("연결 끊김")) {
                 setChip(false, name + " · 다시 연결 중");
@@ -675,6 +684,126 @@ public class MainActivity extends Activity implements Conn.Listener {
                 adbBanner.setVisibility(show ? View.VISIBLE : View.GONE);
             }});
         }}).start();
+    }
+
+    // ================================================================== 단지 (talking to the new 단지 on the Flip5)
+    /** Shown in the top bar when the connected device runs the new 단지 and this phone isn't paired yet. */
+    private View buildDanjiPill() {
+        LinearLayout b = row(6);
+        b.setPadding(dp(12), 0, dp(12), 0);
+        b.setBackground(shape(ACCENT, 22));
+        TextView t = text("단지와 연결", 13, INK, true);
+        t.setSingleLine(true);
+        b.addView(t);
+        b.setContentDescription("단지와 연결: 폰에 말하면 TV의 단지가 듣게 해요");
+        tap(b, new Runnable() { public void run() { pairDanji(); } });
+        return b;
+    }
+
+    private boolean danjiPaired() { return !prefs.getString("danji", "").isEmpty(); }
+
+    /** Asks the connected device whether the new 단지 answers there (nothing does on the living-room TV). */
+    private void checkDanji() {
+        final String host = conn.host();
+        if (host == null || host.isEmpty()) return;
+        new Thread(new Runnable() { public void run() {
+            final Boolean open = DanjiLink.hello(host, DanjiLink.PORT);
+            ui.post(new Runnable() { public void run() {
+                if (!host.equals(conn.host())) return;
+                danjiHere = open != null;
+                danjiHost = danjiHere ? host : null;
+                danjiPill.setVisibility(danjiHere && !danjiPaired() ? View.VISIBLE : View.GONE);
+            }});
+        }}, "fliptv-danji-hello").start();
+    }
+
+    /** What to tell the user when 단지 said no. pairing: during "단지와 연결" (else: while talking). */
+    static String danjiWhy(String why, boolean pairing) {
+        switch (why) {
+            case "away": return pairing ? "TV에서 먼저 “폰 연결해 줘”라고 말해 주세요." : "플립5에 안 닿아요. 켜져 있는지 봐 주세요.";
+            case "closed": return "TV에서 먼저 “폰 연결해 줘”라고 말해 주세요.";
+            case "busy": return "잠깐 뒤에 다시 눌러 주세요.";
+            case "full": return "TV에서 “폰 연결 끊어 줘”라고 말한 다음 다시 해 주세요.";
+            case "no": case "late": return "연결하지 않았어요.";
+            case "pair": return "단지와 다시 연결해 주세요.";
+            case "asleep": return "플립5 화면이 꺼져 있어요.";
+            default: return "단지와 말이 안 통해요. 앱을 새 판으로 바꿔 주세요.";
+        }
+    }
+
+    private String phoneName() {
+        try {
+            String n = android.provider.Settings.Global.getString(getContentResolver(), "device_name");
+            if (n != null && !n.trim().isEmpty()) return n.trim();
+        } catch (Exception ignored) {}
+        return android.os.Build.MODEL;
+    }
+
+    /** "단지와 연결": the same six digits show on the phone and the TV; the person presses A on the TV. */
+    private void pairDanji() {
+        final String host = conn.host();
+        final LinearLayout box = col(14);
+        box.setPadding(dp(24), dp(20), dp(24), dp(8));
+        final TextView status = text("단지에 연결하는 중…", 15, TEXT, false);
+        status.setLineSpacing(0, 1.25f);
+        box.addView(status);
+        final TextView code = text("", 40, ACCENT, true);
+        code.setGravity(Gravity.CENTER);
+        code.setLetterSpacing(0.18f);
+        code.setVisibility(View.GONE);
+        box.addView(code, lp(-1, -2));
+        final TextView hint = text("TV에 같은 숫자가 보이면\nTV에서 A를 눌러 주세요", 14, SUB, false);
+        hint.setGravity(Gravity.CENTER);
+        hint.setVisibility(View.GONE);
+        box.addView(hint, lp(-1, -2));
+        final boolean[] gone = {false};
+        final AlertDialog d = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("단지와 연결").setView(box).setNegativeButton("닫기", null).create();
+        d.setOnDismissListener(new DialogInterface.OnDismissListener() { public void onDismiss(DialogInterface x) { gone[0] = true; } });
+        d.show();
+        if (host == null || host.isEmpty()) { status.setText("먼저 위에서 플립5에 연결해 주세요."); return; }
+        new Thread(new Runnable() { public void run() {
+            String saved = null, why = "";
+            try {
+                saved = DanjiLink.pair(host, DanjiLink.PORT, phoneName(), new DanjiLink.Show() { public void code(final String six) {
+                    ui.post(new Runnable() { public void run() {
+                        code.setText(six); code.setVisibility(View.VISIBLE); hint.setVisibility(View.VISIBLE);
+                        status.setText("폰과 TV에 이 숫자가 떠요.");
+                    }});
+                }});
+            } catch (DanjiLink.Fail f) { why = f.why; }
+            final String ok = saved, w = why;
+            ui.post(new Runnable() { public void run() {
+                if (ok != null) {
+                    prefs.edit().putString("danji", ok).apply();   // secret: never logged, not backed up
+                    danjiHere = true; danjiHost = host;
+                    danjiPill.setVisibility(View.GONE);
+                }
+                if (gone[0]) return;
+                code.setVisibility(View.GONE); hint.setVisibility(View.GONE);
+                status.setText(ok != null ? "연결했어요. 이제 말하기 단추를 누르고 폰에 말하면 TV의 단지가 들어요." : danjiWhy(w, true));
+                d.getButton(DialogInterface.BUTTON_NEGATIVE).setText("확인");
+            }});
+        }}, "fliptv-danji-pair").start();
+    }
+
+    /** Sends one message to 단지 off the UI thread; reports a failure in the caption when report is true. */
+    private void toDanji(final String what, final String said, final boolean report) {
+        final String host = danjiHost, saved = prefs.getString("danji", "");
+        if (host == null || saved.isEmpty()) return;
+        new Thread(new Runnable() { public void run() {
+            String why = "";
+            try { DanjiLink.send(host, DanjiLink.PORT, saved, what, said); } catch (DanjiLink.Fail f) { why = f.why; }
+            final String w = why;
+            ui.post(new Runnable() { public void run() {
+                if ("pair".equals(w)) {   // 단지 no longer knows this phone
+                    prefs.edit().remove("danji").apply();
+                    danjiPill.setVisibility(danjiHere ? View.VISIBLE : View.GONE);
+                }
+                if (!report) return;
+                caption.setText(w.isEmpty() ? "“" + said + "” · 단지에게 전했어요" : danjiWhy(w, false));
+            }});
+        }}, "fliptv-danji-send").start();
     }
 
     /** Three ways to get real keys on Android 12 and older; the receiver uses the first one that works. */
@@ -1062,33 +1191,54 @@ public class MainActivity extends Activity implements Conn.Listener {
         g.addView(haiku); g.addView(sonnet);
         g.check(SONNET.equals(prefs.getString("model", DEFAULT_MODEL)) ? sonnet.getId() : haiku.getId());
         box.addView(g);
-        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert).setTitle("설정").setView(box)
+        final AlertDialog[] self = {null};
+        {   // always here: 단지 opens its port only while its pairing screen is up, so the app can't always see it
+            LinearLayout dj = button(null, danjiPaired() ? "단지와 다시 연결" : "단지와 연결", CARD2, TEXT, 16, 14);
+            tap(dj, new Runnable() { public void run() { if (self[0] != null) self[0].dismiss(); pairDanji(); } });
+            LinearLayout.LayoutParams dl = lp(-1, dp(44)); dl.topMargin = dp(12);
+            box.addView(dj, dl);
+        }
+        self[0] = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert).setTitle("설정").setView(box)
                 .setPositiveButton("저장", new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) {
                     prefs.edit().putString("apiKey", key.getText().toString().trim())
                             .putString("model", g.getCheckedRadioButtonId() == sonnet.getId() ? SONNET : HAIKU).apply();
                 }})
                 .setNeutralButton("진짜 방향키", new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) { keysMenu(); } })
-                .setNegativeButton("취소", null).show();
+                .setNegativeButton("취소", null).create();
+        self[0].show();
     }
 
     // ================================================================== voice + Claude
     private void listen() {
         if (agent != null) { addStep("M|아직 앞의 요청을 처리하고 있어요"); return; }
-        if (prefs.getString("apiKey", "").isEmpty()) { caption.setText("설정에서 Claude API 키를 먼저 넣어 주세요"); settings(); return; }
+        // paired with the new 단지 on this device: the phone only hears, 단지 answers on the TV (no API key needed)
+        voiceToDanji = danjiPaired() && danjiHere && danjiHost != null && danjiHost.equals(conn.host());
+        if (voiceToDanji) toDanji("start", null, false);   // 단지 comes up and pauses the video so the phone hears better
+        else if (prefs.getString("apiKey", "").isEmpty()) { caption.setText("설정에서 Claude API 키를 먼저 넣어 주세요"); settings(); return; }
         Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
         i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
         i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ko-KR");
-        i.putExtra(RecognizerIntent.EXTRA_PROMPT, "TV에 시킬 일을 말해 주세요");
+        i.putExtra(RecognizerIntent.EXTRA_PROMPT, voiceToDanji ? "단지에게 말해 주세요" : "TV에 시킬 일을 말해 주세요");
         try { startActivityForResult(i, REQ_VOICE); }
-        catch (ActivityNotFoundException e) { caption.setText("음성 인식 앱이 없어요. Google 앱을 설치해 주세요"); }
+        catch (ActivityNotFoundException e) {
+            caption.setText("음성 인식 앱이 없어요. Google 앱을 설치해 주세요");
+            if (voiceToDanji) toDanji("stop", null, false);
+        }
     }
 
     @Override protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
-        if (req != REQ_VOICE || res != RESULT_OK || data == null) return;
-        ArrayList<String> r = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
-        if (r == null || r.isEmpty()) return;
-        final String said = r.get(0);
+        if (req != REQ_VOICE) return;
+        ArrayList<String> r = res == RESULT_OK && data != null ? data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS) : null;
+        String heard = r == null || r.isEmpty() ? "" : r.get(0).trim();
+        if (voiceToDanji) {
+            // to 단지 only: never to the receiver, and never again to Claude if this fails (it could run twice)
+            if (heard.isEmpty()) toDanji("stop", null, false);
+            else { lastSaid = heard; caption.setText("“" + heard + "” · 단지에게 전하는 중"); toDanji("text", heard.length() > 500 ? heard.substring(0, 500) : heard, true); }
+            return;
+        }
+        if (heard.isEmpty()) return;
+        final String said = heard;
         lastSaid = said;
         String model = prefs.getString("model", DEFAULT_MODEL);
         if (!HAIKU.equals(model) && !SONNET.equals(model)) model = DEFAULT_MODEL;   // older free-text setting
