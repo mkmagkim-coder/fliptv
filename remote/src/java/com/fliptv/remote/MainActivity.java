@@ -1028,7 +1028,7 @@ public class MainActivity extends Activity implements Conn.Listener {
         return n.startsWith("samsung sm-") || n.contains("pixel") || n.contains("galaxy");
     }
 
-    static final List<String> FAVORITES = Arrays.asList("com.google.android.youtube", "com.liskovsoft.smarttubetv.beta",
+    static final List<String> FAVORITES = Arrays.asList("com.google.android.youtube", "org.smarttube.stable", "org.smarttube.beta", "com.liskovsoft.smarttubetv.beta",
             "com.google.android.youtube.tv", "com.netflix.mediaclient", "com.netflix.ninja", "net.cj.cjhv.gs.tving",
             "com.coupang.mobile.play", "kr.co.captv.pooqV2", "com.disney.disneyplus",
             "com.google.android.apps.youtube.music", "com.android.chrome", "com.android.settings");

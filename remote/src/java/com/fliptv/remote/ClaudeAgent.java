@@ -27,7 +27,10 @@ public class ClaudeAgent {
       + "{\"say\": \"<one short Korean sentence for the user>\", \"actions\": [ ... ]}\n"
       + "Actions (use only these):\n"
       + "{\"a\":\"launch\",\"pkg\":\"<package from the app list>\"}\n"
-      + "{\"a\":\"youtube\",\"q\":\"<search words>\"}  opens YouTube search results for q\n"
+      + "{\"a\":\"youtube\",\"q\":\"<search words>\"}  finds q in SmartTube (the YouTube app on this TV) and PLAYS the first video. "
+      + "Use it for any request to play or watch something on YouTube or SmartTube (유튜브, 스마트튜브, \"틀어 줘\"). "
+      + "Put only what to look for in q, without words like 유튜브/스마트튜브/틀어 줘. Do not add look, clicks or keys after it.\n"
+      + "{\"a\":\"ytsearch\",\"q\":\"<search words>\"}  only shows the search results, for \"찾아 줘\"/\"검색해 줘\" without playing\n"
       + "{\"a\":\"url\",\"u\":\"https://...\"}\n"
       + "{\"a\":\"key\",\"k\":\"up|down|left|right|ok|back|home|recents\",\"n\":1}\n"
       + "{\"a\":\"text\",\"s\":\"<text for the focused input field>\"}  then {\"a\":\"enter\"} to submit\n"
@@ -81,6 +84,13 @@ public class ClaudeAgent {
         }
     }
 
+    /** The receiver's own Korean reason (e.g. no SmartTube and no YouTube app), if it gave one. */
+    static String reason(String err) {
+        String r = err.length() > 4 ? err.substring(4).trim() : "";
+        for (int i = 0; i < r.length(); i++) if (r.charAt(i) >= '가' && r.charAt(i) <= '힣') return " (" + r + ")";
+        return "";
+    }
+
     static String trim(String s, int max) { return s.length() > max ? s.substring(0, max) + "\n…" : s; }
 
     static JSONObject msg(String role, String text) throws JSONException {
@@ -103,7 +113,7 @@ public class ClaudeAgent {
             int n = Math.max(1, Math.min(20, a.optInt("n", 1)));
             for (int k = 0; k < n; k++) {
                 String r = conn.callBlocking(cmd);
-                if (r.startsWith("err")) { log.line("E|안 됐어요: " + (what != null ? what : cmd)); break; }
+                if (r.startsWith("err")) { log.line("E|안 됐어요: " + (what != null ? what : cmd) + reason(r)); break; }
                 if (n > 1) Thread.sleep(120);
             }
             Thread.sleep(250);
@@ -116,7 +126,8 @@ public class ClaudeAgent {
         String t = a.optString("a");
         switch (t) {
             case "launch": return "앱 열기";
-            case "youtube": return "유튜브에서 \"" + a.optString("q") + "\" 검색";
+            case "youtube": return "유튜브에서 \"" + a.optString("q") + "\" 틀기";
+            case "ytsearch": return "유튜브에서 \"" + a.optString("q") + "\" 찾기";
             case "url": return "주소 열기";
             case "key": return "리모컨 " + keyName(a.optString("k")) + (a.optInt("n", 1) > 1 ? " " + a.optInt("n", 1) + "번" : "");
             case "text": return "\"" + a.optString("s") + "\" 입력";
@@ -142,6 +153,7 @@ public class ClaudeAgent {
         switch (t) {
             case "launch": return "launch " + a.optString("pkg");
             case "youtube": return "youtube " + a.optString("q");
+            case "ytsearch": return "ytsearch " + a.optString("q");
             case "url": return "url " + a.optString("u");
             case "key": return "key " + a.optString("k");
             case "text": return "text " + a.optString("s");

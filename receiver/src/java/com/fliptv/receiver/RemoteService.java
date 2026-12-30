@@ -288,7 +288,8 @@ public class RemoteService extends AccessibilityService {
             case "vol": return volume(arg);
             case "media": return media(arg);
             case "launch": return launch(arg);
-            case "youtube": return youtube(arg);
+            case "youtube": return youtube(arg, true);
+            case "ytsearch": return youtube(arg, false);
             case "url": return openUrl(arg);
             case "apps": return apps();
             case "screen": return screen();
@@ -927,17 +928,41 @@ public class RemoteService extends AccessibilityService {
         return "ok";
     }
 
-    private String youtube(String q) {
-        try {
-            Intent i = new Intent(Intent.ACTION_SEARCH);
-            i.setPackage("com.google.android.youtube");
-            i.putExtra("query", q);
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(i);
-            return "ok";
-        } catch (ActivityNotFoundException e) {
-            return openUrl("https://www.youtube.com/results?search_query=" + Uri.encode(q));
+    /** SmartTube builds, newest first (same list the 단지 app uses). Their start screen takes youtube://search. */
+    static final String[] TUBES = {"org.smarttube.stable", "org.smarttube.beta", "app.smarttube.fdroid",
+            "com.teamsmart.videomanager.tv", "com.liskovsoft.smarttubetv.beta", "com.liskovsoft.smarttubetv"};
+    static final String TUBE_DOOR = "com.liskovsoft.smartyoutubetv2.tv.ui.main.SplashActivity";
+    static final String[] YOUTUBES = {"com.google.android.youtube.tv", "com.google.android.youtube"};
+
+    /**
+     * "youtube <words>": finds the words in SmartTube and plays the first video ("틀어 줘").
+     * "ytsearch <words>": the same search, stopping at the results ("찾아 줘").
+     * Without SmartTube the official YouTube app shows the results (it can't be told to play);
+     * with neither, the reply says so instead of opening a web browser.
+     */
+    private String youtube(String q, boolean play) {
+        if (q.isEmpty()) return "err 무엇을 찾을지 비어 있어요";
+        PackageManager pm = getPackageManager();
+        Uri u = Uri.parse("youtube://search?query=" + Uri.encode(q) + (play ? "&method=play" : ""));
+        for (String pkg : TUBES) {
+            if (!installed(pm, pkg)) continue;
+            Intent door = new Intent(Intent.ACTION_VIEW, u).setComponent(new android.content.ComponentName(pkg, TUBE_DOOR));
+            Intent any = new Intent(Intent.ACTION_VIEW, u).setPackage(pkg);
+            for (Intent i : new Intent[]{door, any}) {
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                try { startActivity(i); return "ok smarttube"; } catch (ActivityNotFoundException | SecurityException ignored) {}
+            }
         }
+        for (String pkg : YOUTUBES) {
+            if (!installed(pm, pkg)) continue;
+            Intent i = new Intent(Intent.ACTION_SEARCH).setPackage(pkg).putExtra("query", q).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            try { startActivity(i); return "ok youtube search"; } catch (ActivityNotFoundException | SecurityException ignored) {}
+        }
+        return "err 스마트튜브와 유튜브 앱이 둘 다 없어요";
+    }
+
+    private static boolean installed(PackageManager pm, String pkg) {
+        try { pm.getPackageInfo(pkg, 0); return true; } catch (PackageManager.NameNotFoundException e) { return false; }
     }
 
     private String openUrl(String u) {
