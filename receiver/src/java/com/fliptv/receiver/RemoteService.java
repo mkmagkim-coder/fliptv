@@ -288,6 +288,8 @@ public class RemoteService extends AccessibilityService {
             case "vol": return volume(arg);
             case "media": return media(arg);
             case "launch": return launch(arg);
+            case "front": return "ok " + frontPackage();
+            case "tube": return tube(arg);
             case "youtube": return youtube(arg, true);
             case "ytsearch": return youtube(arg, false);
             case "url": return openUrl(arg);
@@ -926,6 +928,70 @@ public class RemoteService extends AccessibilityService {
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
         startActivity(i);
         return "ok";
+    }
+
+    // ----- SmartTube buttons
+    /** Package of the app in front ("" when unknown). */
+    private String frontPackage() {
+        try {
+            AccessibilityNodeInfo r = getRootInActiveWindow();
+            if (r != null && r.getPackageName() != null) return r.getPackageName().toString();
+            for (android.view.accessibility.AccessibilityWindowInfo w : getWindows()) {
+                if (w.getType() != android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION) continue;
+                AccessibilityNodeInfo wr = w.getRoot();
+                if (wr != null && wr.getPackageName() != null) return wr.getPackageName().toString();
+            }
+        } catch (Exception ignored) {}
+        return "";
+    }
+
+    static boolean isTube(String pkg) { for (String t : TUBES) if (t.equals(pkg)) return true; return false; }
+
+    /**
+     * "tube slower|faster|chapter|chapter force" while SmartTube is in front.
+     * slower/faster press the number keys 1/3 (SmartTube: 일반 > 키 다시 매핑 > "Numbers 3/1 -> Speed Up/Down").
+     * chapter presses Up (SmartTube: 일반 > 키 다시 매핑 > "위쪽 버튼으로 다음 에피소드"); SmartTube jumps to the
+     * video's end when it has no chapters, so without "force" it first looks for the 챕터 row and asks back.
+     */
+    private String tube(String arg) {
+        String pkg = frontPackage();
+        if (!isTube(pkg)) return "err 스마트튜브가 앞에 떠 있지 않아요";
+        String a = arg.trim().toLowerCase(Locale.ROOT);
+        if (a.equals("slower") || a.equals("faster")) {
+            int code = a.equals("faster") ? KeyEvent.KEYCODE_3 : KeyEvent.KEYCODE_1;
+            if (Build.VERSION.SDK_INT < 33 && KeyIme.key(code)) return "ok";
+            if (adb != null && adb.ready()) { adb.run("input keyevent " + code); return "ok"; }
+            if (Build.VERSION.SDK_INT < 33 && atv != null && atv.ready() && atv.key(code)) return "ok";
+            return Build.VERSION.SDK_INT >= 33
+                    ? "err 이 기기(안드로이드 13 이상)는 숫자 키를 보낼 수 없어 속도를 못 바꿔요"
+                    : "err TV 키보드를 '플립TV 키 입력'으로 바꿔야 속도를 바꿀 수 있어요";
+        }
+        if (a.equals("chapter") || a.equals("chapter force")) {
+            if (!a.endsWith("force") && !hasChapters()) return "ask 이 영상에서 챕터를 못 찾았어요";
+            return key("up");
+        }
+        return "err unknown tube action";
+    }
+
+    /** True when SmartTube's player shows a 챕터 (Chapters) row or chapter list anywhere in its windows. */
+    private boolean hasChapters() {
+        List<AccessibilityNodeInfo> roots = new ArrayList<>();
+        try { for (android.view.accessibility.AccessibilityWindowInfo w : getWindows()) if (w.getRoot() != null) roots.add(w.getRoot()); } catch (Exception ignored) {}
+        if (roots.isEmpty() && getRootInActiveWindow() != null) roots.add(getRootInActiveWindow());
+        for (AccessibilityNodeInfo r : roots) {
+            if (r.getPackageName() == null || !isTube(r.getPackageName().toString())) continue;
+            if (chapterNode(r, 0, new int[]{0})) return true;
+        }
+        return false;
+    }
+
+    /** Walks SmartTube's screen (up to 800 items) for a label that reads exactly 챕터 / Chapters. */
+    private static boolean chapterNode(AccessibilityNodeInfo n, int depth, int[] seen) {
+        if (n == null || depth > 40 || ++seen[0] > 800) return false;
+        CharSequence t = n.getText();
+        if (t != null) { String x = t.toString().trim(); if (x.equals("챕터") || x.equalsIgnoreCase("Chapters")) return true; }
+        for (int i = 0; i < n.getChildCount(); i++) if (chapterNode(n.getChild(i), depth + 1, seen)) return true;
+        return false;
     }
 
     /** SmartTube builds, newest first (same list the 단지 app uses). Their start screen takes youtube://search. */

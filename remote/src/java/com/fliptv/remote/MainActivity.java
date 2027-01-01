@@ -107,12 +107,15 @@ public class MainActivity extends Activity implements Conn.Listener {
                     : "권한이 꺼져 있어 버블을 못 띄웠어요. 설정에서 다시 켤 수 있어요", Toast.LENGTH_LONG).show();
         }
         Bubble.sync(this);
+        resumed = true;
+        ui.post(frontPoll);
         ensureConnected();
         if (connected) checkDanji();   // back from the TV's "폰 연결해 줘" screen: offer "단지와 연결"
     }
 
     // the floating bubble hides while the full remote is on screen and comes back when it leaves
     @Override protected void onStart() { super.onStart(); Bubble.front(true); }
+    @Override protected void onPause() { resumed = false; ui.removeCallbacks(frontPoll); super.onPause(); }
     @Override protected void onStop() { Bubble.front(false); Bubble.sync(this); super.onStop(); }
     @Override protected void onDestroy() { Bubble.status(Bubble.STATE_UNKNOWN); super.onDestroy(); }
 
@@ -252,7 +255,8 @@ public class MainActivity extends Activity implements Conn.Listener {
     // Everything fits on one screen, no scrolling: fixed rows are compact and the D-pad / touchpad
     // takes whatever height is left. When the phone keyboard is up on the text tab, the rows that
     // can wait (voice, navigation, volume, apps) step aside so the text box stays usable.
-    private View voiceBlock, navRow, mediaRow, appsBlock;
+    private View voiceBlock, navRow, mediaRow, appsBlock, tubeBlock;
+    private volatile boolean tubeFront;   // SmartTube is the app in front on the connected device
     private LinearLayout mainCol;
 
     private View buildMain() {
@@ -368,6 +372,22 @@ public class MainActivity extends Activity implements Conn.Listener {
         appsBlock = apps;
         c.addView(apps, lp(-1, dp(40)));
 
+        // SmartTube buttons: take the apps row's place (same height) while SmartTube is in front on the TV
+        LinearLayout tube = row(8);
+        TextView tl = text("스마트\n튜브", 11, ACCENT, true);
+        tl.setGravity(Gravity.CENTER);
+        tube.addView(tl, lp(-2, -2));
+        String[][] tb = {{"− 느리게", "slower", "재생 속도 느리게"}, {"+ 빠르게", "faster", "재생 속도 빠르게"}, {"다음 챕터 ›", "chapter", "다음 챕터로 넘기기"}};
+        for (final String[] b : tb) {
+            LinearLayout t = button(null, b[0], CARD2, TEXT, 16, 13);
+            t.setContentDescription(b[2]);
+            tap(t, new Runnable() { public void run() { tube(b[1]); } });
+            tube.addView(t, new LinearLayout.LayoutParams(0, dp(40), b[1].equals("chapter") ? 1.25f : 1f));
+        }
+        tube.setVisibility(View.GONE);
+        tubeBlock = tube;
+        c.addView(tube, lp(-1, dp(40)));
+
         // soft keyboard up (the window got much shorter): keep the text box, hide what can wait
         c.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
             public void onLayoutChange(View v, int l, int t, int r, int bt, int ol, int ot, int or, int ob) {
@@ -387,8 +407,62 @@ public class MainActivity extends Activity implements Conn.Listener {
         int h = mainCol.getHeight();
         boolean typing = prefs.getInt("mode", 0) == 2 && h > 0 && h < screen * 0.62f;
         int vis = typing ? View.GONE : View.VISIBLE;
-        View[] optional = {voiceBlock, navRow, mediaRow, appsBlock};
+        View[] optional = {voiceBlock, navRow, mediaRow};
         for (View v : optional) if (v.getVisibility() != vis) v.setVisibility(vis);
+        showTubeRow();
+    }
+
+    /** One line at the bottom: the SmartTube buttons while SmartTube is in front, otherwise the apps. */
+    private void showTubeRow() {
+        if (appsBlock == null || tubeBlock == null) return;
+        int screen = getResources().getDisplayMetrics().heightPixels;
+        int h = mainCol == null ? 0 : mainCol.getHeight();
+        boolean typing = prefs.getInt("mode", 0) == 2 && h > 0 && h < screen * 0.62f;
+        int apps = typing || tubeFront ? View.GONE : View.VISIBLE, tube = !typing && tubeFront ? View.VISIBLE : View.GONE;
+        if (appsBlock.getVisibility() != apps) appsBlock.setVisibility(apps);
+        if (tubeBlock.getVisibility() != tube) tubeBlock.setVisibility(tube);
+    }
+
+    // ================================================================== SmartTube buttons
+    /** Asks the receiver every few seconds which app is in front (older receivers say "err", then nothing shows). */
+    private final Runnable frontPoll = new Runnable() { public void run() {
+        ui.removeCallbacks(this);
+        if (!connected || !resumed) return;
+        new Thread(new Runnable() { public void run() {
+            String r = conn.callBlocking("front");
+            final boolean on = r.startsWith("ok ") && isTubePkg(r.substring(3).trim());
+            ui.post(new Runnable() { public void run() {
+                if (on != tubeFront) { tubeFront = on; showTubeRow(); }
+                if (connected && resumed) ui.postDelayed(frontPoll, 2500);
+            }});
+        }}).start();
+    }};
+    private boolean resumed;
+
+    static boolean isTubePkg(String pkg) {
+        for (String t : new String[]{"org.smarttube.stable", "org.smarttube.beta", "app.smarttube.fdroid",
+                "com.teamsmart.videomanager.tv", "com.liskovsoft.smarttubetv.beta", "com.liskovsoft.smarttubetv"})
+            if (t.equals(pkg)) return true;
+        return false;
+    }
+
+    /** slower / faster / chapter: the receiver presses SmartTube's keys and says why when it can't. */
+    private void tube(final String act) {
+        new Thread(new Runnable() { public void run() {
+            final String r = conn.callBlocking("tube " + act);
+            ui.post(new Runnable() { public void run() {
+                if (r.startsWith("ask ")) {
+                    new AlertDialog.Builder(MainActivity.this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                            .setTitle("다음 챕터로 넘길까요?")
+                            .setMessage(r.substring(4) + ". 챕터가 없는 영상이면 스마트튜브가 영상 끝으로 넘어가요.")
+                            .setPositiveButton("넘기기", new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) { conn.send("tube chapter force"); } })
+                            .setNegativeButton("취소", null).show();
+                } else if (r.startsWith("err")) {
+                    String why = r.length() > 4 ? r.substring(4) : "";
+                    caption.setText(why.equals("unknown command") ? "TV의 수신기를 2.2로 올려야 이 버튼이 돼요" : why);
+                }
+            }});
+        }}).start();
     }
 
     private void mode(int k) {
@@ -683,9 +757,11 @@ public class MainActivity extends Activity implements Conn.Listener {
             connected = ok;
             String name = friendly(prefs.getString("name", prefs.getString("host", "")));
             Bubble.status(ok ? Bubble.STATE_ON : Bubble.STATE_OFF);
+            if (!ok && tubeFront) { tubeFront = false; showTubeRow(); }
             if (ok) {
                 setChip(true, name + " · 연결됨");
                 offerBubble();
+                ui.post(frontPoll);
                 checkInfo();
                 checkDanji();
                 if (connectView.getVisibility() == View.VISIBLE) hideConnect();
