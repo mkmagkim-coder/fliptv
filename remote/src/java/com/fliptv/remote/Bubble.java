@@ -50,7 +50,10 @@ public class Bubble extends Service {
     private int ox, oy;
     private boolean moving, held, overTarget;
     private final Runnable hold = new Runnable() { public void run() { held = true; off(true); } };
-    private final Runnable dim = new Runnable() { public void run() { if (face != null && !moving) face.animate().alpha(0.88f).setDuration(260).start(); } };
+    /** Like 찰떡's bubble: after 3.2 s untouched it shrinks to 45 % toward the screen edge (the touch area stays full size). */
+    static final float IDLE_SCALE = 0.45f;
+    static final long SHRINK_AFTER_MS = 3200;
+    private final Runnable shrink = new Runnable() { public void run() { if (face != null && !moving) size(IDLE_SCALE, 260); } };
 
     // ------------------------------------------------------------------ called by the remote screen
     static boolean allowed(Context c) { return Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(c); }
@@ -151,6 +154,7 @@ public class Bubble extends Service {
         lp.gravity = Gravity.TOP | Gravity.LEFT;
         lp.setTitle("플립 리모컨 버블");
         place();
+        pivot();
         face.setOnTouchListener(new View.OnTouchListener() { public boolean onTouch(View v, MotionEvent e) { return touch(e); } });
         wm.addView(face, lp);
         rest();
@@ -167,18 +171,40 @@ public class Bubble extends Service {
 
     private void show() {
         if (face == null) return;
+        boolean was = face.getVisibility() == View.VISIBLE;
         face.setVisibility(appInFront ? View.GONE : View.VISIBLE);
-        if (appInFront) hideTarget();
+        if (appInFront) { hideTarget(); main.removeCallbacks(shrink); }
+        else if (!was) {   // just came back after the remote closed: full size for a moment, then small
+            face.animate().cancel(); face.setScaleX(1f); face.setScaleY(1f); rest();
+        }
     }
 
-    private void rest() { main.removeCallbacks(dim); main.postDelayed(dim, 2500); }
+    private void rest() { main.removeCallbacks(shrink); main.postDelayed(shrink, SHRINK_AFTER_MS); }
+
+    private void size(float scale, long ms) {
+        face.animate().cancel();
+        face.animate().scaleX(scale).scaleY(scale).setDuration(ms).start();
+    }
+
+    /** Shrink toward the edge the bubble sits on, so the small bubble stays tucked at the side. */
+    private void pivot() {
+        face.setPivotX(face.left ? dp(3) : lp.width - dp(3));
+        face.setPivotY(lp.height / 2f);
+    }
+
+    /** The screen turned or changed size: put the bubble back on its side at the same height share. */
+    @Override public void onConfigurationChanged(android.content.res.Configuration c) {
+        super.onConfigurationChanged(c);
+        if (face == null || moving) return;
+        place(); pivot(); update(); face.invalidate();
+    }
 
     private boolean touch(MotionEvent e) {
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 sx = e.getRawX(); sy = e.getRawY(); ox = lp.x; oy = lp.y; moving = false; held = false;
-                main.removeCallbacks(dim);
-                face.animate().cancel(); face.setAlpha(1f); face.press(true);
+                main.removeCallbacks(shrink);
+                size(1f, 130); face.press(true);
                 main.postDelayed(hold, ViewConfiguration.getLongPressTimeout() + 250);
                 return true;
             case MotionEvent.ACTION_MOVE: {
@@ -213,7 +239,7 @@ public class Bubble extends Service {
                     int[] r = room();
                     boolean left = lp.x * 2 < r[0];
                     lp.x = left ? 0 : r[0];
-                    face.left = left; face.invalidate();
+                    face.left = left; pivot(); face.invalidate();
                     update();
                     prefs.edit().putFloat("bubble_x", left ? 0f : 1f).putFloat("bubble_y", (float) lp.y / Math.max(1, r[1])).apply();
                 } else open();
@@ -282,7 +308,7 @@ public class Bubble extends Service {
     static class Face extends View {
         final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         final RectF r = new RectF();
-        boolean left = true, pressed;
+        boolean left = true, pressed;   // left: sits on the left edge
         int shownState = -1;   // for screenshots; -1 = live state
 
         Face(Context c) { super(c); }
