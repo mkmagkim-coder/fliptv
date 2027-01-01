@@ -29,6 +29,7 @@ import android.widget.RadioButton;
 import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -98,8 +99,54 @@ public class MainActivity extends Activity implements Conn.Listener {
 
     @Override protected void onResume() {
         super.onResume();
+        if (askedBubble) {   // back from the "다른 앱 위에 표시" screen
+            askedBubble = false;
+            boolean ok = Bubble.allowed(this);
+            Bubble.setOn(this, ok);
+            Toast.makeText(this, ok ? "버블을 켰어요. 리모컨을 닫으면 화면 구석에 떠요"
+                    : "권한이 꺼져 있어 버블을 못 띄웠어요. 설정에서 다시 켤 수 있어요", Toast.LENGTH_LONG).show();
+        }
+        Bubble.sync(this);
         ensureConnected();
         if (connected) checkDanji();   // back from the TV's "폰 연결해 줘" screen: offer "단지와 연결"
+    }
+
+    // the floating bubble hides while the full remote is on screen and comes back when it leaves
+    @Override protected void onStart() { super.onStart(); Bubble.front(true); }
+    @Override protected void onStop() { Bubble.front(false); Bubble.sync(this); super.onStop(); }
+    @Override protected void onDestroy() { Bubble.status(Bubble.STATE_UNKNOWN); super.onDestroy(); }
+
+    // ================================================================== floating bubble
+    private boolean askedBubble;
+
+    /** Turn the bubble on: straight away if the phone allows it, otherwise via the system permission screen. */
+    private void bubbleOn() {
+        if (Bubble.allowed(this)) {
+            Bubble.setOn(this, true);
+            Toast.makeText(this, "버블을 켰어요. 리모컨을 닫으면 화면 구석에 떠요", Toast.LENGTH_LONG).show();
+            return;
+        }
+        askedBubble = true;
+        try {
+            startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    android.net.Uri.parse("package:" + getPackageName())));
+            Toast.makeText(this, "플립 리모컨의 \"다른 앱 위에 표시\"를 켜고 돌아오세요", Toast.LENGTH_LONG).show();
+        } catch (RuntimeException e) {
+            askedBubble = false;
+            Toast.makeText(this, "휴대폰 설정 > 앱 > 플립 리모컨에서 \"다른 앱 위에 표시\"를 켜 주세요", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /** Asked once, the first time the remote connects. */
+    private void offerBubble() {
+        if (prefs.contains(Bubble.PREF) || isFinishing()) return;
+        prefs.edit().putBoolean(Bubble.PREF, false).apply();
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("화면 구석에 리모컨 버블을 띄울까요?")
+                .setMessage("리모컨을 닫아도 작은 버블이 화면 왼쪽 아래에 떠 있어요. 누르면 리모컨이 열리고, 끌어서 옮길 수 있어요. "
+                        + "오래 누르거나 아래 X로 끌어다 놓으면 꺼져요.")
+                .setPositiveButton("켜기", new DialogInterface.OnClickListener() { public void onClick(DialogInterface d, int w) { bubbleOn(); } })
+                .setNegativeButton("나중에", null).show();
     }
 
     // ================================================================== helpers
@@ -635,8 +682,10 @@ public class MainActivity extends Activity implements Conn.Listener {
         ui.post(new Runnable() { public void run() {
             connected = ok;
             String name = friendly(prefs.getString("name", prefs.getString("host", "")));
+            Bubble.status(ok ? Bubble.STATE_ON : Bubble.STATE_OFF);
             if (ok) {
                 setChip(true, name + " · 연결됨");
+                offerBubble();
                 checkInfo();
                 checkDanji();
                 if (connectView.getVisibility() == View.VISIBLE) hideConnect();
@@ -1192,6 +1241,17 @@ public class MainActivity extends Activity implements Conn.Listener {
         g.check(SONNET.equals(prefs.getString("model", DEFAULT_MODEL)) ? sonnet.getId() : haiku.getId());
         box.addView(g);
         final AlertDialog[] self = {null};
+        {   // the floating bubble: turn on again after it was dragged off or long-pressed off
+            final boolean on = Bubble.wanted(this) && Bubble.allowed(this);
+            LinearLayout bb = button(null, on ? "화면 버블 끄기" : "화면 버블 켜기", CARD2, TEXT, 16, 14);
+            tap(bb, new Runnable() { public void run() {
+                if (self[0] != null) self[0].dismiss();
+                if (on) { Bubble.setOn(MainActivity.this, false); Toast.makeText(MainActivity.this, "버블을 껐어요", Toast.LENGTH_SHORT).show(); }
+                else bubbleOn();
+            } });
+            LinearLayout.LayoutParams bl = lp(-1, dp(44)); bl.topMargin = dp(12);
+            box.addView(bb, bl);
+        }
         {   // always here: 단지 opens its port only while its pairing screen is up, so the app can't always see it
             LinearLayout dj = button(null, danjiPaired() ? "단지와 다시 연결" : "단지와 연결", CARD2, TEXT, 16, 14);
             tap(dj, new Runnable() { public void run() { if (self[0] != null) self[0].dismiss(); pairDanji(); } });
